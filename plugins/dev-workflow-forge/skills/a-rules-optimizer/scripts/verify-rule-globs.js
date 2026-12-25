@@ -33,17 +33,24 @@
  * Usage, from a project root:
  *   node verify-rule-globs.js               report every rule file and its globs
  *   node verify-rule-globs.js --for <path>  which rules load when <path> is read or written
- *   add --json to either form for machine-readable output
+ *   node verify-rule-globs.js --files-from <f>  which rules govern a list of files, one per line, `-` for stdin,
+ *                                           or the JSON review-scope.sh writes
+ *   node verify-rule-globs.js --bridge      do the always-on rules named in AGENTS.md still match the real ones
+ *   node verify-rule-globs.js --split <rev>:<old rule file> --into <new.md> [more.md]
+ *                                           files the old rule reached that none of the new files reach
+ *   add --json to any form for machine-readable output
  *   node verify-rule-globs.js --rules <dir> non-default rules directory
  *
- * Exit codes: 0 clean, 1 at least one dead glob, 2 setup problem.
+ * Exit codes: 0 every rule file can load (single dead patterns are listed, not
+ * failed), 1 at least one rule file never loads, the bridge drifted, or a split
+ * lost files, 2 setup problem.
  */
 
 'use strict';
 
 const fs = require('fs');
 const path = require('path');
-const { execSync } = require('child_process');
+const { execSync, execFileSync } = require('child_process');
 
 function loadMinimatch() {
     try {
@@ -144,6 +151,35 @@ function repoFiles() {
         console.error('Not a git repository. Run this from a project root.');
         process.exit(2);
     }
+}
+
+/** Never the target of a project rule, and large enough to make a walk slow. */
+const SKIP_DIRS = new Set(['.git', 'node_modules', 'vendor', '.venv', 'venv', '__pycache__']);
+
+/**
+ * Files on disk that match a pattern git knows nothing about. Claude Code
+ * matches real reads, not the index, so a gitignored folder (`build/generated/`)
+ * or a nested repo is as live as a tracked one. Starts at the pattern's fixed
+ * leading folders, so only that part of the tree is walked.
+ */
+function matchesOnDisk(p, minimatch) {
+    if (isLiteral(p)) return fs.existsSync(p) ? [p] : [];
+    const fixed = [];
+    for (const seg of p.split('/').slice(0, -1)) {
+        if (!isLiteral(seg)) break;
+        fixed.push(seg);
+    }
+    const out = [];
+    (function walk(rel) {
+        let entries;
+        try { entries = fs.readdirSync(rel || '.', { withFileTypes: true }); } catch { return; }
+        for (const e of entries) {
+            const child = rel ? `${rel}/${e.name}` : e.name;
+            if (e.isDirectory()) { if (!SKIP_DIRS.has(e.name)) walk(child); }
+            else if (minimatch(child, p)) out.push(child);
+        }
+    })(fixed.join('/'));
+    return out;
 }
 
 function ruleFiles(rulesDir) {
@@ -252,12 +288,11 @@ function reportAll(rules, rulesDir, minimatch, braceExpand, files, asJson) {
         for (const p of paths) {
             const hits = files.filter(f => minimatch(f, p));
             hits.forEach(h => matchedAll.add(h));
-            // git ls-files can't see a gitignored file, but Claude Code matches
-            // real reads. `.env` is the usual case: present, scoped, untracked.
-            if (hits.length === 0 && isLiteral(p) && fs.existsSync(p)) {
-                matchedAll.add(p);
-                lines.push(`             1 file   ${p}  (ignored, present on disk)`);
-                patterns.push({ pattern: p, matches: 1, ignored_on_disk: true });
+            const onDisk = hits.length === 0 ? matchesOnDisk(p, minimatch) : [];
+            if (onDisk.length > 0) {
+                onDisk.forEach(h => matchedAll.add(h));
+                lines.push(`          ${String(onDisk.length).padStart(4)} files  ${p}  (not in git, present on disk)`);
+                patterns.push({ pattern: p, matches: onDisk.length, ignored_on_disk: true });
                 continue;
             }
             if (hits.length === 0) dead++;
@@ -296,6 +331,101 @@ function reportAll(rules, rulesDir, minimatch, braceExpand, files, asJson) {
     return code;
 }
 
+/** Every rule file with what decides its loading, for the checks that compare sets of rules. */
+function loadRules(rules, rulesDir, braceExpand) {
+    return rules.map(rf => {
+        const { paths } = parseFrontmatter(fs.readFileSync(rf, 'utf8'), braceExpand);
+        return { rule: ruleName(rulesDir, rf), bytes: fs.statSync(rf).size, paths, always: paths.length === 0, external: isExternal(rf) };
+    });
+}
+
+function readFileList(source) {
+    const text = fs.readFileSync(source === '-' ? 0 : source, 'utf8');
+    if (text.trimStart().startsWith('{')) return JSON.parse(text).files;
+    return text.split('\n').map(s => s.trim()).filter(Boolean);
+}
+
+/** The rules a set of files needs, with the files that pull each one in. */
+function reportForList(loaded, minimatch, files, asJson) {
+    const out = [];
+    for (const r of loaded) {
+        if (r.always) { out.push({ rule: r.rule, class: 'always', bytes: r.bytes, files: [] }); continue; }
+        const hits = r.external ? [] : files.filter(f => r.paths.some(p => minimatch(f, p)));
+        if (hits.length) out.push({ rule: r.rule, class: 'scoped', bytes: r.bytes, files: hits });
+    }
+    if (asJson) { console.log(JSON.stringify({ file_count: files.length, rules: out }, null, 2)); return 0; }
+    console.log(`Rules that govern these ${files.length} file(s):\n`);
+    for (const r of out) console.log(`  [${r.class}]  ${r.rule}  ${r.bytes} B${r.files.length ? `   for ${r.files.length} file(s), such as ${r.files[0]}` : ''}`);
+    return 0;
+}
+
+/**
+ * The bridge block tells Codex which rules to always read. Its wording varies
+ * between projects, so this reads the list items under any line that says
+ * "always-on", and a block that names no file has nothing that can go stale.
+ */
+function reportBridge(loaded, asJson) {
+    const say = (text, code) => { console.log(asJson ? JSON.stringify({ note: text }, null, 2) : text); return code; };
+    if (!fs.existsSync('AGENTS.md')) return say('no AGENTS.md, nothing to check', 0);
+    const block = fs.readFileSync('AGENTS.md', 'utf8').match(/CLAUDE-CODEX-BRIDGE START([\s\S]*?)CLAUDE-CODEX-BRIDGE END/);
+    if (!block) return say('AGENTS.md has no CLAUDE-CODEX-BRIDGE block, nothing to check', 0);
+    const named = new Set();
+    let inList = false;
+    for (const line of block[1].split(/\r?\n/)) {
+        if (/always-on/i.test(line)) inList = true;
+        else if (/^\s*\d+\.\s/.test(line)) inList = false;
+        if (inList) for (const m of line.matchAll(/\.claude\/rules\/([\w./-]+\.md)/g)) named.add(m[1]);
+    }
+    if (named.size === 0) return say('the bridge names no rule files, so it cannot go stale', 0);
+    const byName = new Map(loaded.map(r => [r.rule, r]));
+    const drift = {
+        named_but_missing: [...named].filter(n => !byName.has(n)),
+        named_but_scoped: [...named].filter(n => byName.has(n) && !byName.get(n).always),
+        not_named: loaded.filter(r => r.always && !named.has(r.rule)).map(r => r.rule),
+    };
+    const code = Object.values(drift).some(v => v.length) ? 1 : 0;
+    if (asJson) { console.log(JSON.stringify(drift, null, 2)); return code; }
+    if (!code) console.log(`The bridge matches the ${named.size} always-on rule file(s).`);
+    for (const n of drift.named_but_missing) console.log(`NAMED, DOES NOT EXIST: ${n}`);
+    for (const n of drift.named_but_scoped) console.log(`NAMED, BUT PATH-SCOPED: ${n}`);
+    for (const n of drift.not_named) console.log(`ALWAYS-ON, NOT NAMED: ${n}`);
+    return code;
+}
+
+/** Real files are compared, not the pattern text: a split can keep every sentence and still stop loading for a folder. */
+function reportSplit(loaded, minimatch, braceExpand, files, spec, children, asJson) {
+    const missing = children.filter(c => !loaded.some(r => r.rule === c));
+    if (children.length === 0 || missing.length) {
+        console.error(children.length ? `not in the rules directory: ${missing.join(', ')}` : '--split needs --into <new.md> [more.md]');
+        return 2;
+    }
+    let before;
+    try { before = execFileSync('git', ['show', spec], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); }
+    catch { console.error(`cannot read ${spec} from git`); return 2; }
+    const old = parseFrontmatter(before, braceExpand).paths;
+    const reached = old.length ? files.filter(f => old.some(p => minimatch(f, p))) : files;
+    const kids = loaded.filter(r => children.includes(r.rule));
+    const reaches = (r, f) => r.always || (!r.external && r.paths.some(p => minimatch(f, p)));
+    const lost = reached.filter(f => !kids.some(r => reaches(r, f)));
+    const per_child = Object.fromEntries(kids.map(r => [r.rule, reached.filter(f => reaches(r, f)).length]));
+    if (asJson) { console.log(JSON.stringify({ reached_before: reached.length, lost, per_child }, null, 2)); return lost.length ? 1 : 0; }
+    console.log(`${spec} reached ${reached.length} file(s).`);
+    for (const [rule, n] of Object.entries(per_child)) console.log(`  ${String(n).padStart(5)}  ${rule}`);
+    console.log(lost.length ? `\nLOST: ${lost.length} file(s) no new file reaches:` : '\nEvery one is still reached. Now read whether each child holds the text its files need.');
+    lost.slice(0, 40).forEach(f => console.log(`  ${f}`));
+    if (lost.length > 40) console.log(`  ... and ${lost.length - 40} more (--json lists all)`);
+    return lost.length ? 1 : 0;
+}
+
+/** Values after a flag, up to the next flag. */
+function valuesOf(argv, flag) {
+    const i = argv.indexOf(flag);
+    if (i === -1) return null;
+    const rest = argv.slice(i + 1);
+    const end = rest.findIndex(a => a.startsWith('--'));
+    return end === -1 ? rest : rest.slice(0, end);
+}
+
 function main() {
     const argv = process.argv.slice(2);
     const forIdx = argv.indexOf('--for');
@@ -307,6 +437,15 @@ function main() {
     const minimatch = mm.minimatch;
     const braceExpand = mm.braceExpand;
     const rules = ruleFiles(rulesDir);
+
+    const fromList = valuesOf(argv, '--files-from');
+    const split = valuesOf(argv, '--split');
+    if (fromList || split || argv.includes('--bridge')) {
+        const loaded = loadRules(rules, rulesDir, braceExpand);
+        if (fromList) process.exit(reportForList(loaded, minimatch, readFileList(fromList[0] || '-'), asJson));
+        if (split) process.exit(reportSplit(loaded, minimatch, braceExpand, repoFiles(), split[0], valuesOf(argv, '--into') || [], asJson));
+        process.exit(reportBridge(loaded, asJson));
+    }
 
     if (forIdx !== -1) {
         const target = argv[forIdx + 1];

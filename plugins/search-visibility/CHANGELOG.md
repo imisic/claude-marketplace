@@ -1,5 +1,15 @@
 # search-visibility changelog
 
+## 1.6.0
+
+Both skills are rewritten, about a third of the length, with facts read again at the source on 2026-12-25 and advice without evidence removed.
+
+`a-seo-gsc`: the parser now compares the two periods itself and no longer merges them into one, reads `1,234` as one thousand two hundred thirty four, stops counting links to a page section (`#part`) as duplicate pages, and leaves out moves under three clicks. It says how much of the traffic the search rows explain and warns about Google's known data errors. The fetcher also downloads Google's AI answer data (AI Overviews and AI Mode). The competitor comparison file is gone.
+
+`a-geo-optimizer`: the probe now reads every page you give it, not only the home page, including no-index and no-snippet settings, and no longer rates harmless things as high.
+
+Both skills now ship their tests.
+
 ## 1.5.0
 
 **Setup change for the API route.** The Search Console key file is now a plugin setting, **Search Console key file**, that you fill in once (or later with `/plugin configure`). The fetcher reads only that path. It no longer checks the `GSC_SERVICE_ACCOUNT_JSON` environment variable or `~/.config/gsc/` on its own, so if you relied on either, enter the path in the setting.

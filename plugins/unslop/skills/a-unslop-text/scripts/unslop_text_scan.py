@@ -2,9 +2,8 @@
 """
 unslop_text_scan.py - scan prose for configured style violations and advisory patterns.
 
-This implementation and references/tells.md are two views of the same policy. A mismatch
-is a defect, not a reason for one to silently override the other. Plain Python, standard
-library only.
+The word lists and their fixes live only here. references/tells.md holds what a person has
+to judge. Plain Python, standard library only.
 
 Forked (MIT) from github.com/JCarterJohnson/vibecoded-design-tells (unslop-text). The
 scanning machinery (quote/code-span skipping, density weighting, severity floor, JSON
@@ -46,7 +45,7 @@ SKIP_DIRS = {"node_modules", ".git", "dist", "build", ".next", "out", "vendor",
 W = {"high": 3, "medium": 2, "low": 1}
 
 EMOJI = ("\U0001F300-\U0001FAFF\U00002600-\U000027BF\U0001F000-\U0001F0FF"
-         "\U00002190-\U000021FF\U00002B00-\U00002BFF\U0000FE00-\U0000FE0F\U00002764")
+         "\U00002B00-\U00002BFF\U0000FE00-\U0000FE0F\U00002764")
 
 # Each rule has an id, label, default severity, note, fix, and patterns. Optional
 # min_hits, window_words, distinct, and consecutive fields adjust local grouping
@@ -60,7 +59,7 @@ RULES = [
      "pats": [r"\u2014", r"\u2013", r"&mdash;", r"&ndash;"]},
     {"id": "high-signal-vocab", "label": "High-signal generic or consultant diction", "sev": "high",
      "note": "configured high-signal pattern",
-     "fix": "Use the plain word or state the concrete behavior. See the high-signal table in tells.md.",
+     "fix": "Use the plain word or state the concrete behavior.",
      "pats": [r"\b(dives? in(to)?|let'?s dive|diving in|dive deep(er)?( into)?)\b",
               r"\bsynerg(y|ies|istic)\b",
               r"\bholistic(ally)?\b", r"\bcutting[- ]?edge\b", r"\bgame[- ]?chang(er|ers|ing)\b",
@@ -650,9 +649,9 @@ def main():
     print(f"  high: {by_sev.get('high',0)}   medium: {by_sev.get('medium',0)}   low: {by_sev.get('low',0)}")
     print("  (high is the gated tier; medium/low are advisory)\n")
     if not findings:
-        print("  Nothing flagged. The scanner cannot judge authorship, rhythm, originality,\n"
-              "  factual value, or whether each paragraph earns its space. Run the structural\n"
-              "  and concision pass in references/tells.md.\n")
+        print("  Nothing flagged. The scanner cannot judge authorship, rhythm,\n"
+              "  originality, factual value, length or tone toward the reader. A clean scan is not\n"
+              "  a verdict. See references/tells.md for what to look for when rereading.\n")
         return
     for rid in rule_ids:
         items = by_rule[rid]

@@ -18,14 +18,16 @@ import os, re, sys, json, argparse
 from html import unescape
 
 EXTS = {".html", ".htm", ".css", ".scss", ".sass", ".less", ".js", ".jsx",
-        ".ts", ".tsx", ".vue", ".svelte", ".astro", ".mdx"}
+        ".ts", ".tsx", ".vue", ".svelte", ".astro", ".mdx", ".php", ".twig"}
 SKIP_DIRS = {"node_modules", ".git", "dist", "build", ".next", "out", "vendor",
              "coverage", ".svelte-kit", ".astro", ".turbo", ".cache", "__pycache__",
              # Not shipped UI. Design comps, palette swatch pages and superseded
              # redesigns describe a look rather than serve it, so a tell inside one
              # is a quotation, not a defect. Scanning them buried the real findings.
              "docs", "_archive", "archive", "mockups", "examples", "_demo", "demo", "demos",
-             ".storybook", "storybook-static", "__snapshots__", "fixtures"}
+             "storybook-static", "__snapshots__", "fixtures",
+             # Compiled templates, scratch work and cloned third-party code.
+             "storage", "_test", "_debug", "references"}
 
 # Keep source offsets when masking so every finding still points at its original line.
 LITERAL = re.compile(r'''"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`''', re.DOTALL)
@@ -33,6 +35,15 @@ COMMENT = re.compile(r"/\*.*?(?:\*/|\Z)|<!--.*?(?:-->|\Z)|//[^\r\n]*", re.DOTALL
 VOID_TAGS = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"}
 ATTRS = r'''(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|[^>"'`])*'''
 W = {"high": 3, "medium": 2, "low": 1}
+
+# Colours that draw a plain divider. A stripe in one of these is structure, not an accent.
+NEUTRAL_NAME = re.compile(r"transparent|none|inherit|currentcolor|unset|white|black|gr[ae]y|silver|line|border|rule|divid|separat|neutral|muted|ink|text|surface|bg|background|paper|slate|zinc|stone|hairline|outline|body", re.IGNORECASE)
+STRIPE = re.compile(r"""(?P<prop>border-(?:left|right|inline-start|inline-end|top))\s*:\s*(?P<size>\d*\.?\d+)(?P<unit>px|rem|em)\s+solid\s+(?P<colour>[^;}"'!]+)"""
+                    r"""|border-(?:left|right|inline-start|inline-end)-color\s*:\s*(?P<colour2>[^;}"'!]+)"""
+                    r"""|box-shadow\s*:\s*inset\s+-?(?P<size3>\d+)px\s+0(?:px)?\s+0(?:px)?(?:\s+0(?:px)?)?\s+(?P<colour3>[^;}"',!]+)""", re.IGNORECASE)
+BAR = re.compile(r"(?:^|[;{\s])width\s*:\s*[2-8]px", re.IGNORECASE)
+TW_SIDE = re.compile(r"(?:[a-z-]+:)*border-(?:l|r|s|e)-(?:2|4|8|\[[2-9]px\])$")
+TW_COLOUR = re.compile(r"(?:[a-z-]+:)*border-(?:[lrse]-)?(?:(?!gray|slate|zinc|neutral|stone)[a-z]+-\d{2,3}|primary|accent|brand|danger|warning|success|destructive)(?:/\d+)?$")
 
 # Each rule: id, label, severity, fix, and patterns (case-insensitive by default).
 # Keep patterns specific enough to avoid drowning the report in false positives.
@@ -65,6 +76,14 @@ RULES = [
      "min_signals": 2,
      "suppress": r"\b(warning|caution|alert|notice|error|danger|success|info|badge|toast|status|pending|tag|chip|highlight|mark)\b"},
 
+    {"id": "accent-stripe", "label": "Coloured bar along one edge of a row, card or notice", "sev": "high",
+     "fix": "Mark state with a background tint, weight, an icon or a thin border all the way round. A neutral divider is fine.",
+     "pats": []},
+    {"id": "eyebrow-chrome", "label": "Small label above a heading", "sev": "medium",
+     "fix": "Drop it, or move wayfinding into the navigation, a header line or the footer.",
+     "pats": [r"<(?P<eyebrow>p|span|div|small)\b(?P<attrs>" + ATTRS + r")>[^<]*(?:<\?=.*?\?>[^<]*)*</(?P=eyebrow)>\s*<h[1-6]\b"],
+     "min_count": 1},
+
     # ---- MEDIUM ----
     {"id": "hero-three-cards", "label": "Centered hero + three-feature-card grid skeleton", "sev": "medium",
      "fix": "Break the grid. Asymmetric hero with a real screenshot; vary sections instead of stacked 3-up icon cards.",
@@ -91,22 +110,20 @@ RULES = [
     {"id": "emoji-as-icons", "label": "Emoji used as icons / section bullets", "sev": "medium",
      "fix": "Use a real SVG icon set (Lucide/Phosphor/Heroicons) or none. Emoji-as-UI signals low effort.",
      "pats": [r"[\U0001F680✨⚡\U0001F525\U0001F4A1\U0001F512✅\U0001F3AF\U0001F31F\U0001F6E1\U0001F4C8\U0001F511\U0001F389\U0001F680]"]},
-    {"id": "generic-font", "label": "Generic default font (Inter / Geist / Roboto / system)", "sev": "medium",
-     "fix": "Choose one family or two for a reason. If two, make them clearly distinct. The starter font reads as 'no choice made'.",
-     "pats": [r"font-family\s*:\s*['\"]?(Inter|Geist|Roboto)\b",
-              r"\b(Inter|Geist|Geist_Mono|Roboto)\s*\(",
-              r"fontFamily\s*:\s*\{[^}]*['\"](Inter|Geist|Roboto)"]},
-
-    {"id": "eyebrow-chrome", "label": "Repeated tracked uppercase labels above headings", "sev": "medium",
-     "fix": "Keep labels only when they add information; remove repeated decorative eyebrows.",
-     "pats": [r"<(?P<eyebrow>p|span|div|small)\b(?P<attrs>" + ATTRS + r")>[^<]*</(?P=eyebrow)>\s*<h[1-6]\b"],
-     "min_count": 3},
     {"id": "tinted-icon-tiles", "label": "Repeated rounded tinted icon tiles", "sev": "medium",
      "fix": "Use icons where they explain a feature; avoid repeating the same decorative tile.",
      "pats": [r"<(?P<tile>div|span)\b(?P<attrs>" + ATTRS + r")>\s*<(?P<icon>[A-Z][A-Za-z0-9]*)\b" + ATTRS + r"/\s*>\s*</(?P=tile)>"],
      "case_sensitive": True, "min_count": 3},
 
     # ---- LOW: copy + minor ----
+    {"id": "generic-font", "label": "Generic default font (Inter / Geist / Roboto / system)", "sev": "low",
+     "fix": "Choose one family or two for a reason. If two, make them clearly distinct. The starter font reads as 'no choice made'.",
+     "pats": [r"font-family\s*:\s*['\"]?(Inter|Geist|Roboto)\b",
+              r"\b(Inter|Geist|Geist_Mono|Roboto)\s*\(",
+              r"fontFamily\s*:\s*\{[^}]*['\"](Inter|Geist|Roboto)"]},
+    {"id": "headline-accent-word", "label": "One italic or coloured word inside a headline", "sev": "low",
+     "fix": "Set the headline in one style. Emphasis belongs in the wording.",
+     "pats": [r"<h[12]\b" + ATTRS + r">[^<]*<(?:em\b|i>)", r"<h[12]\b" + ATTRS + r">[^<]*<span\b[^>]*(?:accent|highlight|text-primary|italic)"]},
     {"id": "middle-dot-meta", "label": "Repeated middle-dot metadata strings", "sev": "low",
      "fix": "Use metadata separators when the content needs them, not as template decoration.",
      "pats": [r"\b\w+ · \w+ · \w+\b"],
@@ -141,7 +158,8 @@ def iter_files(path):
     if os.path.isfile(path):
         yield path; return
     for root, dirs, files in os.walk(path):
-        dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
+        # Hidden folders hold worktrees, caches and agent files, never the shipped UI.
+        dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not d.startswith(".")]
         for f in files:
             if f.endswith(".min.js") or f.endswith(".min.css"):
                 continue
@@ -315,7 +333,69 @@ def is_eyebrow(m):
     style = attribute_value(m.group("attrs"), "style")
     uppercase = "uppercase" in classes or re.search(r'''(?:text-transform\s*:\s*uppercase\b|textTransform\s*:\s*["']uppercase["'])''', style)
     tracking = classes & {"tracking-wide", "tracking-wider", "tracking-widest"} or re.search(r'''(?:letter-spacing\s*:|letterSpacing\s*:\s*(?:["'][^"']+["']|[0-9.]+))''', style)
-    return uppercase and tracking
+    # Hand-written CSS names the same pattern instead of spelling it out in utilities.
+    named = any(re.search(r"(?:^|[-_])(?:eyebrow|kicker|overline|pretitle)(?:$|[-_])", c) for c in classes)
+    return named or (uppercase and tracking)
+
+def is_neutral(colour):
+    colour = colour.strip()
+    m = re.match(r"#([0-9a-f]{3,8})\b", colour, re.IGNORECASE)
+    if m:
+        h = m.group(1)
+        h = "".join(c * 2 for c in h[:3]) if len(h) < 6 else h[:6]
+        rgb = [int(h[i:i + 2], 16) for i in (0, 2, 4)]
+        return max(rgb) - min(rgb) < 40
+    m = re.match(r"rgba?\(\s*(\d+)[\s,]+(\d+)[\s,]+(\d+)", colour, re.IGNORECASE)
+    if m:
+        rgb = [int(v) for v in m.groups()]
+        return max(rgb) - min(rgb) < 40
+    return bool(NEUTRAL_NAME.search(colour))
+
+def css_block(text, pos):
+    """Selector and body around a declaration, or its own line for an inline style."""
+    left = text.rfind("{", 0, pos)
+    if left < 0 or text.rfind("}", 0, pos) > left or "<" in text[left:pos]:
+        start = text.rfind("\n", 0, pos) + 1
+        end = text.find("\n", pos)
+        line = text[start:end if end >= 0 else len(text)]
+        return line, line
+    right = text.find("}", pos)
+    selector = text[max(text.rfind("}", 0, left), text.rfind("{", 0, left), text.rfind(";", 0, left)) + 1:left]
+    return selector, text[left + 1:right if right >= 0 else len(text)]
+
+def stripe_positions(text):
+    hits = []
+    for m in STRIPE.finditer(text):
+        colour = m.group("colour") or m.group("colour2") or m.group("colour3")
+        selector, body = css_block(text, m.start())
+        if is_neutral(colour) or re.search(r"quote|timeline|roadmap|thread|tree", selector, re.IGNORECASE):
+            continue
+        # CSS triangles, spinners and check marks draw shapes out of borders.
+        if re.search(r"(?:^|[;{\s])(?:width|height)\s*:\s*0\b|border-(?:top|bottom|left|right|color)[\w-]*\s*:[^;]*transparent|animation|rotate\(|50%", body.replace(m.group(), "")):
+            continue
+        if m.group("size"):
+            size = float(m.group("size")) * (1 if m.group("unit").lower() == "px" else 16)
+            if size < 2 or (m.group("prop").lower() == "border-top"
+                            and (size < 3 or not re.search(r"border-radius\s*:\s*(?!0\b)|\brounded", body))):
+                continue
+        if m.group("size3") and int(m.group("size3")) < 2:
+            continue
+        hits.append(m.start())
+    for m in re.finditer(r"::?(?:before|after)\s*\{([^{}]*)\}", text):
+        if re.search(r"quote|timeline|roadmap|thread|tree", css_block(text, m.start(1))[0], re.IGNORECASE):
+            continue
+        body = m.group(1)
+        colour = re.search(r"background(?:-color)?\s*:\s*([^;}]+)", body)
+        full = re.search(r"\btop\s*:\s*0", body) and re.search(r"\bbottom\s*:\s*0", body)
+        full = full or re.search(r"\bheight\s*:\s*100%|\binset(?:-block)?\s*:\s*0", body)
+        if colour and full and BAR.search(body) and not is_neutral(colour.group(1)):
+            hits.append(m.start())
+    for m in LITERAL.finditer(text):
+        classes = m.group()[1:-1].split()
+        if any(TW_SIDE.match(c) for c in classes) and any(TW_COLOUR.match(c) for c in classes):
+            if not re.search(r"<blockquote\b[^>]*$", text[max(0, m.start() - 200):m.start()], re.IGNORECASE):
+                hits.append(m.start())
+    return hits
 
 def is_icon_tile(m, icons):
     classes = static_classes(m.group("attrs"))
@@ -387,9 +467,15 @@ def scan(path, min_sev):
                 lines = fh.readlines()
         except OSError:
             continue  # unreadable file: skip, not fatal
-        if len(lines) == 1 and len(lines[0]) > 5000:   # likely minified
+        if lines and sum(map(len, lines)) / len(lines) > 1000:   # minified or a built bundle
             continue
-        source, markup_source = source_views("".join(lines), os.path.splitext(fp)[1].lower() in {".css", ".scss", ".sass", ".less", ".js", ".jsx", ".ts", ".tsx", ".json"})
+        raw = "".join(lines)
+        if fp.lower().endswith(".php"):
+            # Logic is not markup: only the HTML around the PHP blocks reaches a visitor.
+            raw = re.sub(r"<\?php\b.*?(?:\?>|\Z)", lambda m: blank(m.group()), raw, flags=re.DOTALL)
+            if not raw.strip():
+                continue
+        source, markup_source = source_views(raw, os.path.splitext(fp)[1].lower() in {".css", ".scss", ".sass", ".less", ".js", ".jsx", ".ts", ".tsx", ".json"})
         source_lines = source.splitlines(keepends=True)
         markup_lines = markup_source.splitlines(keepends=True)
         for r in rules:
@@ -399,7 +485,9 @@ def scan(path, min_sev):
             text = "".join(eligible)
             markup = "".join(blank(line) if i in ignored else line for i, line in enumerate(markup_lines))
             matches = []
-            if r.get("min_signals") or r.get("min_count"):
+            if r["id"] == "accent-stripe":
+                matches = [text.count("\n", 0, pos) + 1 for pos in stripe_positions(text)]
+            elif r.get("min_signals") or r.get("min_count"):
                 target = text if r.get("min_signals") else markup
                 groups = [list(rx.finditer(target)) for rx in r["rx"]]
                 if r["id"] == "claude-default-look":
@@ -497,8 +585,8 @@ def main():
     print(f"  verdict: {verdict(by_sev, weighted)}")
     print(f"  high: {by_sev.get('high',0)}   medium: {by_sev.get('medium',0)}   low: {by_sev.get('low',0)}\n")
     if not findings:
-        print("  Nothing flagged. Either it is clean or the tells are layout/motion ones a regex"
-              "\n  cannot see. Eyeball the hero layout and animations against references/tells.md.\n")
+        print("  Nothing flagged. That is not a verdict: open the page and check it against"
+              "\n  references/tells.md.\n")
         return
     for rid in rule_ids:
         items = by_rule[rid]
@@ -513,7 +601,7 @@ def main():
         print()
     top = [by_rule[rid][0]['label'] for rid in rule_ids[:3]]
     print("  Top things to change: " + "; ".join(top))
-    print("  Layout and motion tells need eyes too. See references/tells.md.\n")
+    print("  Layout, hierarchy and motion need a look at the rendered page. See references/tells.md.\n")
     sys.exit(by_sev.get("high", 0))
 
 if __name__ == "__main__":

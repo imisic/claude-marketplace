@@ -348,6 +348,10 @@ class ScannerTests(unittest.TestCase):
                            ('<p title="The result:">A plain paragraph.</p>', "staged-reveal")):
             self.assertEqual([], self.rule_hits(text, rule))
 
+    def test_arrows_are_not_emoji(self):
+        self.assertEqual([], self.rule_hits("**config** → **live**\n\n→ next step\n", "emoji-decoration"))
+        self.assertTrue(self.rule_hits("# \U0001F680 Launch", "emoji-decoration"))
+
     def test_bolded_label_items_allow_blank_lines_and_wrapped_continuations(self):
         item = "- **Owner:** Casey\n  manages the queue.\n\n"
         hits = self.rule_hits(item * 3, "bolded-label-list")

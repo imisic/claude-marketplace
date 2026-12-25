@@ -9,6 +9,7 @@ import json
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -28,6 +29,85 @@ class ScannerTests(unittest.TestCase):
 
     def rules(self, text, name="sample.css"):
         return sorted({f["rule"] for f in self.scan(text, name)})
+
+    # ---- accent-stripe: a house rule, in every form it takes ----
+
+    def test_coloured_side_bars_are_high(self):
+        for css in (".row.active{border-left:3px solid var(--accent)}",
+                    ".notice{border-left: 4px solid #f59e0b; padding: 1rem}",
+                    ".row{border-inline-start: .25rem solid tomato}",
+                    ".row.on{border-left-color: #2563eb}",
+                    ".chip{box-shadow: inset 3px 0 0 var(--brand)}",
+                    ".chip{box-shadow: inset 3px 0 0 0 rgb(168 85 247)}",
+                    ".card::before{content:'';position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--brand)}",
+                    ".sheet{border-top:4px solid var(--brand);border-radius:12px}"):
+            with self.subTest(css=css):
+                self.assertEqual([("accent-stripe", "high")], [(f["rule"], f["sev"]) for f in self.scan(css)])
+
+    def test_tailwind_and_inline_side_bars_are_high(self):
+        for html in ('<div class="p-4 border-l-4 border-blue-500 bg-blue-50">x</div>',
+                     '<div class="border-l-2 border-primary">x</div>',
+                     '<div style="padding:8px;border-left:3px solid #e11d48">x</div>'):
+            with self.subTest(html=html):
+                self.assertEqual(["accent-stripe"], self.rules(html, "page.html"))
+
+    def test_dividers_quotes_and_drawn_shapes_are_not_stripes(self):
+        for css in (".panel{border-left:1px solid var(--accent)}",
+                    ".panel{border-left:2px solid var(--line-strong)}",
+                    ".panel{border-left:3px solid #e2e8f0}",
+                    ".panel{border-left:3px solid transparent}",
+                    ".panel{border-left:2px dashed var(--accent)}",
+                    ".cal .day{border-right-color: rgb(30 41 59)}",
+                    ".post blockquote{border-left:4px solid var(--red)}",
+                    ".arrow{width:0;height:0;border-left:6px solid red;border-top:6px solid transparent}",
+                    ".spin{border-left-color:#2563eb;border-radius:50%;animation:spin 1s}",
+                    ".tick:checked::after{border-left:2px solid var(--pop);border-bottom:2px solid var(--pop);transform:rotate(-45deg)}",
+                    ".timeline::before{top:0;bottom:0;width:2px;background:var(--brand)}",
+                    ".head{border-top:4px solid var(--brand)}"):
+            with self.subTest(css=css):
+                self.assertEqual([], self.rules(css))
+
+    def test_neutral_tailwind_divider_and_quote_are_not_stripes(self):
+        for html in ('<div class="border-l-2 border-gray-200">x</div>',
+                     '<div class="border-l-4">x</div>',
+                     '<blockquote class="border-l-4 border-blue-500">x</blockquote>'):
+            with self.subTest(html=html):
+                self.assertEqual([], self.rules(html, "page.html"))
+
+    def test_long_file_without_braces_scans_quickly(self):
+        # A selector group in front of ::before once took minutes on text like this.
+        start = time.monotonic()
+        self.rules("plain words and more words " * 40 + "\n" + ("word " * 30 + "\n") * 4000, "long.html")
+        self.assertLess(time.monotonic() - start, 10)
+
+    # ---- PHP and named classes ----
+
+    def test_php_views_are_scanned_but_php_logic_is_not(self):
+        self.assertEqual(["ai-purple"], self.rules(
+            '<?php $a = "bg-purple-600"; ?>\n<div class="bg-indigo-600"><?= $a ?></div>\n', "view.php"))
+        self.assertEqual([], self.rules('<?php\n$log = "✅ bg-purple-600";\n', "Service.php"))
+
+    def test_named_label_above_php_heading_is_caught(self):
+        self.assertEqual(["eyebrow-chrome"], self.rules(
+            '<p class="hero__eyebrow"><?= lang(\'x\') ?></p>\n<h1>Title</h1>\n', "view.php"))
+
+    def test_hidden_storage_and_cloned_trees_are_skipped(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as tmp:
+            for name in (".worktrees", "storage", "references", "_test"):
+                (Path(tmp) / name).mkdir()
+                (Path(tmp) / name / "a.css").write_text(".a{color:#7c3aed}")
+            self.assertEqual([], SCANNER.scan(tmp, "low"))
+
+    def test_built_bundle_with_two_lines_is_skipped(self):
+        self.assertEqual([], self.rules("/* built */\n" + ".a{color:#7c3aed}" * 600))
+
+    # ---- headline-accent-word ----
+
+    def test_accent_word_in_headline_is_low_but_icons_are_not(self):
+        for html in ("<h1>Meetings you can <em>trust</em></h1>",
+                     '<h1>Meetings <span class="text-accent">kept</span></h1>'):
+            self.assertEqual(["headline-accent-word"], self.rules(html, "page.html"))
+        self.assertEqual([], self.rules('<h2><i class="bi bi-book"></i> Guide</h2>', "page.html"))
 
     # ---- neon-glow: the colour is what makes it a glow ----
 
@@ -146,9 +226,9 @@ class ScannerTests(unittest.TestCase):
 
     # ---- repeated template chrome ----
 
-    def test_three_direct_eyebrows_are_medium(self):
+    def test_one_direct_eyebrow_is_medium(self):
         label = '<p class="tracking-widest uppercase">Overview</p>\n<h2>Routes</h2>\n'
-        findings = self.scan(label * 3, "page.html")
+        findings = self.scan(label, "page.html")
         self.assertEqual([("eyebrow-chrome", "medium", 1)],
                          [(f["rule"], f["sev"], f["line"]) for f in findings])
 
@@ -167,9 +247,8 @@ class ScannerTests(unittest.TestCase):
             '<small style="text-transform:lowercase;letter-spacing:.1em">Area</small><h2>Routes</h2>' * 3,
             "page.html"))
 
-    def test_eyebrows_need_repetition_both_styles_and_adjacency(self):
-        for label in ('<p class="uppercase tracking-wide">Area</p><h2>Detail</h2>\n' * 2,
-                      '<p class="uppercase">Area</p><h2>Detail</h2>\n' * 3,
+    def test_eyebrows_need_both_styles_and_adjacency(self):
+        for label in ('<p class="uppercase">Area</p><h2>Detail</h2>\n' * 3,
                       '<p class="tracking-wide">Area</p><h2>Detail</h2>\n' * 3,
                       '<p class="uppercase tracking-wide">Area</p><hr/><h2>Detail</h2>\n' * 3,
                       '<p class="not-uppercase not-tracking-wide">Area</p><h2>Detail</h2>\n' * 3,
@@ -233,7 +312,7 @@ class ScannerTests(unittest.TestCase):
                 self.assertEqual([], self.rules(text, "page.tsx"))
 
     def test_repetition_ignores_comments_and_escaped_lines(self):
-        samples = [('<p class="uppercase tracking-wide">Area</p><h2>Routes</h2>', 3),
+        samples = [('<p class="uppercase tracking-wide">Area</p><h2>Routes</h2>', 1),
                    ('<p>London · Design · 2026</p>', 2), ('<a>Open →</a>', 3),
                    ('<div className="bg-primary/10 rounded-lg"><MapPin /></div>', 3)]
         for sample, threshold in samples:

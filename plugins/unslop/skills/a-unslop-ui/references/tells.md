@@ -1,75 +1,76 @@
-# AI-website tells: the catalog
+Use this list to review a page that looks AI-made and to interpret matches in its source. These are common AI habits, not matters of taste. The house rules are the three in `SKILL.md`.
 
-The scanner (`scripts/devibe_scan.py`) enforces mechanical signatures; human review decides whether they fit the brief. A tell is a reason to inspect a choice, not proof of AI authorship. Severity reflects judged risk and pattern precision, not complaint frequency. HIGH findings gate CI; MEDIUM and LOW are advisory. Sources below were checked or carried forward in 2026-10, not necessarily published then.
+## What only the rendered page shows
 
-Source names: [Reddit study](https://github.com/JCarterJohnson/vibecoded-design-tells), [Anthropic frontend-design](https://raw.githubusercontent.com/anthropics/skills/main/skills/frontend-design/SKILL.md), [shadcn Card](https://raw.githubusercontent.com/shadcn-ui/ui/main/apps/v4/registry/new-york-v4/ui/card.tsx), [Impeccable](https://impeccable.style/slop/), [signs-of-ai-design](https://github.com/febbhav/signs-of-ai-design), [stop-design-slop](https://github.com/Juuzoe/stop-design-slop), and [NN/g sparkles](https://www.nngroup.com/articles/ai-sparkles-icon-problem/). Source guidance supports review candidates; the scanner thresholds are house choices, not validated authorship tests.
+Open both captures beside the reference. Name the first action you see. Trace a parent heading to its children. If a badge draws attention away, remove it and compare.
 
-## High
+Try the longest customer name or button label. Compare both states for clipped text, uneven gutters and controls slipping under other elements.
 
-### The tasteful default (`claude-default-look`)
+## Named patterns
 
-Warm cream, a serif display face, and a sage/forest or terracotta/clay accent can become another interchangeable default. Anthropic now warns against the cream/serif/clay cluster itself. (source: Anthropic frontend-design, 2026-10)
+- **Coloured side bars.** A stripe gives every selection or notice the same edge. Show state with tint, weight, an icon or a thin full border.
+- **Thick edges on rounded cards.** A coloured rim bends the brand line around the corners. Move it inside as a straight rule or use colour on links and focus.
+- **Eyebrows above titles.** A small label, often all caps with a short line, gives each heading the same preamble. Move wayfinding into navigation.
+- **Cream, display serif and terracotta.** The combination suggests the same magazine across products. Draw colour and type from the project's reference.
+- **Near-black with acid green or vermilion.** One hot accent gives unrelated sites the same poster treatment. Use the product palette to distinguish actions.
+- **Hairline broadsheet.** Save newspaper columns and fine rules for pages where readers scan several stories side by side.
+- **Identical rounded cards.** Equal boxes give every item equal weight. Use rows for comparison and give the main task more room.
+- **A · B · C strings.** Repeated triplets make unrelated facts sound like taglines. Label the facts readers need to compare.
+- **Monospace labels.** Use the text face for ordinary captions because monospace makes them resemble console output.
+- **Arrows on every link.** Write a clear destination and save arrows for “Next” or “Back”, where direction matters.
+- **One accented or italic headline word.** Styling picks the punchline. Let the wording carry the emphasis.
+- **Decorative 01/02/03 labels.** Keep numbers for steps or a timeline because they imply an order.
+- **Pill buttons.** Rounding every control makes actions resemble tags. Use the product's button shape.
+- **Fade-up on every section.** Repeated entrances make readers wait for content. Show it immediately and reserve movement for changes, respecting `prefers-reduced-motion`.
+- **Filler badges.** Drop a chip such as “Featured” when it draws attention without telling readers anything they can use.
+- **Redundant headings.** Repeating the tab name adds an empty level. Name the group or drop the heading.
+- **Nested cards.** Boxes inside boxes repeat the container at every level. Group child content with headings and spacing.
+- **Fabricated trust.** Logo strips, testimonials, ratings and big numbers mimic evidence. Verify relationships, quotes and figures against supplied sources or remove the claim.
+- **Sparkles on ordinary actions.** Label the action with its verb because the same wand could mean edit, sort or generate.
+- **Tinted icon tiles.** Matching squares hide differences between features. Show the feature itself.
+- **Emoji icons.** A rocket can stand in for almost any feature. Use an icon that identifies the action or use text alone.
+- **Neon glow.** Use contrast to show state because a halo makes ordinary controls look permanently active.
+- **Gradient text.** A colour sweep decorates any headline equally. Set the words in one legible colour.
+- **Centred everything.** Align long text to a common edge so readers can find the start of each line.
+- **Bento grids.** Tile sizes can reflect the grid more than the content. Size groups by what readers need to see together.
+- **Glass panels.** Repeated blur suggests layers even on a flat page. Use a solid surface unless seeing behind it helps.
+- **Mesh or blob backgrounds.** The same backdrop fits any hero. Show the product or leave the background plain.
+- **Indigo gradient with Inter.** An untouched starter pairs them for any product. Choose type and colour from the brief.
+- **Stock illustrations.** Generic scenes explain little about a tool. Show its actual screen.
+- **Hype copy.** “Supercharge” could sell anything. Say what the visitor can do.
 
-- Scanner: any two of three signal groups in one file produce one HIGH finding. A single group produces no finding. Cream backgrounds include `#faf8f5`, `#f5f1e8`, `#f4f1ea` and related listed swatches in the scanner, or `bg-stone-50/100`, `bg-amber-50/100`, `bg-orange-50/100`. Hex cream counts on `background`, `background-color`, or `--background` declarations. Serif names are Instrument Serif, Fraunces, Playfair Display, Cormorant, Spectral, and DM Serif. The accent group includes green/emerald 700-900 colour utilities, sage/forest swatches `#9caf88`, `#87a878`, `#2d4a3e`, `#264e36`, and clay swatches `#d97757`, `#c96442`, `#cc785c`. Green and clay together still count as one group; hex matching uses listed swatches, not a continuous colour range.
-- The accent must appear on a button, link or heading, a class/selector naming primary, accent, brand, CTA, button, link or heading roles, or a `--primary`, `--accent` or `--brand` theme variable (including suffixed names). Green pills combining `bg-green-100` with `text-green-700` (or emerald equivalents), and `span` elements with `rounded-full text-xs`, do not supply an accent signal. Status and warning lines do not contribute. Block, HTML and code line comments are masked across lines without treating quoted comment delimiters as comments; `unslop-ignore` lines do not contribute to any rule. Signals never combine across files. These are source co-occurrences, not computed styles or proof that a serif is used for display.
-- Fix: anchor the choices to a real brand or reference. Keep a deliberate warm-editorial identity and mark its source lines `unslop-ignore`.
+## Scanner rules
 
-### Untouched shadcn / Tailwind (`shadcn-default-card`)
+|Rule ID|Severity|What it matches|
+|-|-|-|
+|`shadcn-default-card`|high|Four of five Card classes, stock radius or neutral shadcn config with CSS variables|
+|`ai-purple`|high|Listed purple-family utilities and hex colours|
+|`gradient-text`|high|CSS or utility classes clipping a background to text|
+|`purple-blue-gradient`|high|Purple-family utility stop pairs or linear gradients with listed purple hexes|
+|`claude-default-look`|high|Two of cream background, listed serif, green or clay accent in one file|
+|`accent-stripe`|high|Coloured side borders, rounded tops, inset shadows, pseudo-bars or Tailwind side utilities|
+|`eyebrow-chrome`|medium|One named eyebrow or tracked uppercase label directly before a heading|
+|`hero-three-cards`|medium|Tailwind one-column grid followed by three at medium width, optionally two at small|
+|`rounded-everything`|medium|Large radius utilities or pill radius values|
+|`fade-in-animations`|medium|Opacity entrances, in-view hooks, hover scaling or AOS attributes|
+|`neon-glow`|medium|Zero-offset shadow patterns with neutral and inset exclusions|
+|`emoji-as-icons`|medium|Listed emoji anywhere in scanned text|
+|`tinted-icon-tiles`|medium|Three rounded tinted wrappers directly containing imported Lucide icons|
+|`generic-font`|low|Inter, Geist or Roboto declarations or loaders|
+|`headline-accent-word`|low|Emphasis tag or marked span inside h1 or h2|
+|`middle-dot-meta`|low|Two distinct markup text runs with middle-dot triplets|
+|`appended-arrow`|low|Three link or button labels ending in →|
+|`hype-copy`|low|Stock phrases such as “Supercharge”|
+|`stock-illustration`|low|unDraw, Storyset or DrawKit names|
 
-Shipping the stock Card and theme makes unrelated products resemble the same starter. The tools themselves are fine. (source: Reddit study, 2026-10)
+## Known limits
 
-- Card signature: at least four of five class groups in one quoted string or CSS `@apply` directive, in any order: `rounded-lg` or `rounded-xl`, `border`, `bg-card`, `text-card-foreground`, `shadow-sm`. Extra layout classes and nested quote characters in arbitrary utilities are allowed. The current registry uses `rounded-xl`. (source: shadcn Card, 2026-10)
-- Theme signatures: `--radius: 0.5rem`, or a file literally named `components.json` with `baseColor` set to slate, zinc, neutral, gray, or stone and `cssVariables: true` (also accepts `cssVars: true`). Configuration fields can be under `tailwind` or at the root. Other JSON files are not included in directory scans.
-- Fix: choose primary, radius, neutrals, and spacing for the project. The signature is a review gate, not proof that tokens are unthemed.
+Matches use source within one file. Dynamic classes, computed colours and unmarked labels can escape detection. Stripe checks recognise solid side borders from 2px, side colour declarations, rounded CSS tops from 3px, horizontal inset shadows from 2px and full-height pseudo-bars 2 to 8px wide. Neutral dividers and some quote, timeline and shape rules are skipped. Verify edges, hierarchy and text fit by eye.
 
-### AI purple (`ai-purple`)
+## Sources
 
-Indigo/violet/purple used as the fallback primary is a recurring complaint. (source: Reddit study, 2026-10)
-
-- Scanner: Tailwind indigo/violet/purple/fuchsia colour utilities at 400-800 and the listed common hex values. It cannot determine the actual primary role; platform/brand/social swatch lines are suppressed.
-- Fix: use the real brand colour. A deliberate purple identity gets `unslop-ignore`, not a replacement default.
-
-### Gradient text and purple-blue gradients (`gradient-text`, `purple-blue-gradient`)
-
-Gradient headings and purple-to-blue/pink hero fills recur across generated landing pages. (source: Reddit study, 2026-10)
-
-- Scanner: `bg-clip-text` with `text-transparent`, CSS text background clipping, purple-family `from-*` stops followed by blue/indigo/pink/cyan/sky `to-*`, or a linear gradient containing one of the listed purple hexes. It does not detect every gradient.
-- Fix: use solid text and fills unless the brief gives the gradient a role.
-
-## Medium
-
-- **Repeated eyebrow chrome (`eyebrow-chrome`).** Three or more labels in one file, each with `uppercase` (a class or inline `text-transform`) and `tracking-wide`, `tracking-wider`, `tracking-widest`, or `letter-spacing`, directly preceding an `h1`-`h6`. The scanner recognizes `p`, `span`, `div`, or `small` labels containing plain text; attributes can span lines. Static React `style={{letterSpacing:".1em"}}` and `textTransform:"uppercase"` are supported, as are inline JSX comments between label and heading. Dynamic style values, spread attributes, computed properties and intervening components are not resolved. Keep an eyebrow only when it adds information. (source: Anthropic frontend-design, 2026-10)
-- **Tinted icon tiles (`tinted-icon-tiles`).** Three or more rounded `div`/`span` wrappers with `bg-primary/10` or `bg-*-500/10`, directly containing an icon component imported by name from a Lucide package. Repeating the tile can substitute decoration for product-specific imagery. Static class strings and `className={cn("...", "...")}` or `clsx` calls with only string literal arguments are supported. Conditional arguments, objects, variables, spreads, interpolated templates, nested icon wrappers and default/deep imports are not resolved. The scanner recognizes direct, self-closing icon components, including named import aliases, not arbitrary component trees. (source: stop-design-slop/references/imagery-icons.md, 2026-10)
-- **Too many animations (`fade-in-animations`).** Fade-in on every section and scale-up on every card can compete with the task. The scanner flags `initial={{ opacity: 0 }}`, `whileInView`, `whileHover={{ scale }}`, `data-aos`, and `hover:scale-1xx` individually; it does not measure motion density. Keep motion that explains a change and honour `prefers-reduced-motion`. (source: Reddit study, 2026-10)
-- **Rounded everything (`rounded-everything`).** The scanner flags `rounded-2xl`, `rounded-3xl`, `rounded-full`, and huge pill radii. Small `h-`/`w-` boxes are suppressed so dots and avatars pass. Choose a radius scale by role. (source: Reddit study, 2026-10)
-- **Unprompted neon glow (`neon-glow`).** Zero-offset saturated shadows are candidates; achromatic and inset shadows are suppressed. Dark mode itself is fine. Remove glow without a purpose. (source: Reddit study, 2026-10)
-- **Emoji icons (`emoji-as-icons`).** Rocket, sparkle, lightning, lock and related emoji used as feature icons can read as placeholders. The scanner flags its listed characters anywhere in source, so review body-copy uses before changing them. Use a meaningful SVG icon or none. (source: Reddit study, 2026-10)
-- **Default fonts (`generic-font`).** The scanner catches Inter, Geist, and Roboto declarations or font-loader calls, not whether the choice was deliberate. Choose one family or two for a reason; if two, make them distinct. A chosen font gets `unslop-ignore`. (source: Reddit study, 2026-10)
-- **Hero and three-card skeleton (`hero-three-cards`).** The scanner catches `grid-cols-1` followed by optional `sm:grid-cols-2` and `md:grid-cols-3`; it cannot establish the hero structure. Review whether content actually benefits from three equal cards. Structure the page around its task. (source: Reddit study, 2026-10)
-
-## Low
-
-- **Middle-dot metadata (`middle-dot-meta`).** Two or more distinct markup text runs containing `word · word · word` in one file produce one LOW finding. Multiple triplets within one run count once. JavaScript strings, JSX escaped examples, attributes, and script/style bodies do not count. Archive rows shaped like `2026 · October · Archive` are excluded. The rule matches literal middle dots, not `&middot;`, and does not evaluate dynamic expressions. Keep separators when they help read real metadata. (source: Anthropic frontend-design, 2026-10)
-- **Appended arrows (`appended-arrow`).** Three or more link/button labels ending in `→` produce one LOW finding per file. The scanner recognizes `a`, `button` and `Link`, decodes `&rarr;` and numeric entities, accepts static JSX `{"→"}` or `{'→'}`, and flattens child markup such as accessibility spans. Prefix arrows, arrows in the middle of labels, attributes and arbitrary source strings do not count. Dynamic text expressions, custom action components, CSS pseudo-elements, icon components and runtime translations are not resolved. CSS visibility and accessibility naming can change which source text readers encounter. Keep arrows that clarify navigation. (source: Anthropic frontend-design, 2026-10)
-- **Hype copy (`hype-copy`).** `Transform your`, `Supercharge`, `Unleash`, `Effortlessly`, `reimagined`, and similar canned claims. Say what the product does. (source: Reddit study, 2026-10)
-- **Stock illustrations (`stock-illustration`).** The scanner catches undraw, storyset, and drawkit source names. Check whether the image explains this product; prefer real screenshots where useful. (source: Reddit study, 2026-10)
-
-Repetition rules produce one finding per file at the first occurrence. Their source patterns do not establish rendered DOM relationships. Keep intentional choices with `unslop-ignore` on the contributing lines.
-
-## Human audit checks
-
-- **Decorative numbering.** `01 / 02 / 03` section labels belong on real sequences, such as steps or timelines. Remove numbers from unrelated sections. (source: Anthropic frontend-design, 2026-10)
-- **Dark acid-accent default.** Near-black `#0B0B0B`, `#111`, or `#111111` with one acid-green or vermilion accent can become another fallback. Check the brief and the whole palette; no scanner rule. (source: Anthropic frontend-design, 2026-10)
-- **Hairline broadsheet.** Dense newspaper columns, hairline rules, and zero radius need a content reason. Do not substitute this look for every rounded-card design; no scanner rule. (source: Anthropic frontend-design, 2026-10)
-- **Fabricated trust.** Verify logo clouds, testimonials, ratings, compliance badges, and rows claiming `10x`, `99.9%`, or `10,000+ users` against supplied sources, quote originals, relationships, and metric definitions. If unsupported, remove them or ask for evidence. Missing provenance is a verification gap, not proof of fabrication. No stat-row regex. (source: stop-design-slop, 2026-10)
-- **Sparkles / Wand2 on non-AI actions.** Check whether the icon explains the action. NN/g discusses ambiguous sparkles as an AI signifier, not an AI-authorship detector. No scanner rule for action meaning. (source: NN/g sparkles, 2026-10)
-- **Overflow and clipping.** Test headings and labels with real strings at narrow widths. Give text room and let it wrap. (house preference)
-- **Spacing, alignment, hierarchy.** Use a consistent spacing scale and gutters; make the primary task visually clear. A clean scan cannot establish layout coherence. (house preference)
-- **Centred everything and endless whitespace.** Review density and alignment against the content rather than applying either everywhere. (source: Reddit study, 2026-10)
-
-## Do not chase without context
-
-- **Mesh/blob/aurora backgrounds.** Advisory when repeated reflexively or unrelated to content. The original Reddit keyword analysis rejected an artifact involving `/blob/` URLs; it cannot prove absence as a tell. Current catalogs list these backgrounds. No scanner rule. (source: signs-of-ai-design, 2026-10)
-- **Bento grids.** Advisory when every section becomes a bento regardless of its content. The original Reddit study cannot prove absence as a tell; current catalogs list the pattern. No scanner rule. (source: signs-of-ai-design, 2026-10)
-- **Glassmorphism.** Advisory when glass panels recur without a layering need. Review purpose and readability; no scanner rule. (source: Impeccable, 2026-10)
-- **Dark mode and shadcn/Tailwind.** Tools and modes do not establish authorship. Review defaults and fit to the brief. (house preference)
+- [JCarterJohnson/vibecoded-design-tells (MIT)](https://github.com/JCarterJohnson/vibecoded-design-tells)
+- [Anthropic frontend-design skill](https://raw.githubusercontent.com/anthropics/skills/main/skills/frontend-design/SKILL.md)
+- [impeccable.style/slop](https://impeccable.style/slop/)
+- [febbhav/signs-of-ai-design](https://github.com/febbhav/signs-of-ai-design)
+- [Juuzoe/stop-design-slop](https://github.com/Juuzoe/stop-design-slop)

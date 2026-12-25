@@ -1,5 +1,15 @@
 # dev-loop changelog
 
+## 1.4.0
+
+All three skills are rewritten and shorter.
+
+- `/fix` shows the fault before changing anything, and checks every review finding against the code first. "Wrong" and "already fixed" are valid results. It keeps safe, confirmed, unsettled and refuted findings apart, and stops after the same fix fails twice. A confirmed finding with one right answer is applied whatever its severity: Critical fixes no longer wait for a yes unless the fix is a choice.
+- `/commit` says what to do when something is already staged by someone else: look first, then commit by path. The table of commit types and the 50 character limit are gone.
+- `/ship` no longer calls a review clean when a reviewer failed or a file wasn't read. An open Critical stops the commit, also with `--no-fix`. Fixes are checked again before the commit. It reads the fix and commit rules from the plugin folder. New flag: `--review-only`.
+
+`/ship` still stops at a reviewed commit. Claude Code's own `/ship` pushes and opens a pull request; run this one as `/dev-loop:ship`.
+
 ## 1.3.2
 
 Documentation only: full command names (`/dev-loop:fix`), plainer wording, and installation at the top of the README. No behaviour changes.

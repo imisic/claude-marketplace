@@ -1,8 +1,8 @@
 # Pattern Detection Script Library
 
-Use this during the pattern-inventory phase and when generating preflight scripts. Pick the scripts relevant to the project's stack.
+Ways to find out what a codebase does, and starting points for checks. Pick the scripts relevant to the project's stack.
 
-All scripts produce file:line locations. They are pattern sketches for exploring a tree in Phase 2, where a silenced crash costs little. **Before lifting one into a preflight script, remove its `2>/dev/null || true`**: around a `python3` probe that suffix turns an unreadable file or a syntax error into the same empty hit list as a clean tree (preflight-template.md, rule 3). A delimiter-counting or multiline-regex probe is also not a parser: parentheses inside strings and comments throw it off, so prefer Python's `ast` module or ast-grep for syntax-sensitive checks.
+All scripts produce file:line locations. They are pattern sketches for exploring a tree, where a silenced crash costs little. **Before lifting one into a preflight script, remove its `2>/dev/null || true`**: around a `python3` probe that suffix turns an unreadable file or a syntax error into the same empty hit list as a clean tree (preflight-template.md, rule 3). A delimiter-counting or multiline-regex probe is also not a parser: parentheses inside strings and comments throw it off, so prefer Python's `ast` module or ast-grep for syntax-sensitive checks.
 
 ## Patterns That Can Be Proven To Fire
 
@@ -603,5 +603,3 @@ fi
 - GL-* (gitleaks): Always include for projects that commit to a non-public remote, and mandatory for public repos (GitHub, GitLab.com). Skip for internal-only code on unreliable systems.
 - DEP-* (osv-scanner): Include when the project has manifest files (package.json, requirements.txt, composer.lock, etc.). Skip for vendored dependencies or projects without package management.
 - AST-* (ast-grep): Include when regex patterns prove insufficient. Regex-only projects have clean preflight output; projects with complex patterns (nested calls, syntactic position constraints) benefit from ast-grep. Optional but recommended for mature projects.
-- TESTGAP-* (diff-cover or git): Include for projects with continuous integration or test gating. Skip for research/prototype code where test coverage is advisory, not required.
-

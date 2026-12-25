@@ -34,13 +34,17 @@ Exit codes: 0 on success, 2 on "no recognizable GSC data found".
 from __future__ import annotations
 
 import argparse
+import collections
 import csv
+import datetime as dt
 import io
 import json
 import os
+import re
 import sys
-import tempfile
+import unicodedata
 import zipfile
+from urllib.parse import parse_qsl, urlencode
 
 # Rough organic CTR-by-position reference (desktop+mobile blended, no single
 # named source, set before AI Overviews were common). Used only to flag
@@ -52,27 +56,38 @@ EXPECTED_CTR = {
 PAGE2_CTR = 0.010  # positions 11-20, generic
 
 
-def _num(s: str) -> float:
-    """Parse a GSC numeric cell: '1.92%', '11.85', '1,234', '40%', '' -> float."""
-    if s is None:
-        return 0.0
-    s = s.strip().replace("%", "")
-    if not s:
-        return 0.0
-    # Thousands separators vs decimal comma: GSC uses '.' decimals, but be lenient.
-    if s.count(",") == 1 and "." not in s:
-        s = s.replace(",", ".")
+# https://support.google.com/webmasters/answer/6211453, read 2026-12-25
+ANOMALIES = [
+    ("2025-05-13", "2026-04-27", "search", "Impressions, CTR and position were wrong. Clicks were unaffected."),
+    ("2026-08-13", "2026-08-17", "ai", "Generative AI impressions were low and later restored."),
+    ("2026-11-09", "2026-11-11", "ai", "Generative AI impressions were low."),
+    ("2026-05-07", "2026-05-08", "discover", "Discover clicks and impressions were low."),
+    ("2026-05-21", "2026-05-21", "discover", "Discover clicks and impressions were low."),
+    ("2026-06-24", "2026-06-24", "discover", "Discover clicks and impressions were low."),
+    ("2026-08-13", "2026-08-13", "discover", "Discover clicks and impressions were low."),
+    ("2026-05-07", "2026-05-07", "search", "FAQ rich results ended, so their impressions drop from here."),
+    ("2026-12-05", "2026-12-05", "search", "Google changed which queries its own branded filter counts."),
+]
+ANOMALY_SOURCE = "https://support.google.com/webmasters/answer/6211453 (read 2026-12-25)"
+csv.field_size_limit(sys.maxsize if sys.platform != "win32" else 2**31 - 1)
+
+
+def _num(cell, comma=False):
+    value = "".join(cell.split()).rstrip("%")
+    if comma:
+        value = value.replace(".", "").replace(",", ".")
     else:
-        s = s.replace(",", "")
+        value = value.replace(",", "")
     try:
-        return float(s)
+        return float(value)
     except ValueError:
         return 0.0
 
 
 def _read_csv(text: str) -> tuple[list[str], list[list[str]]]:
     """Return (header, rows). Handles quoted multi-line cells (GSC query cells)."""
-    reader = csv.reader(io.StringIO(text))
+    delimiter = ";" if text.partition("\n")[0].count(";") > text.partition("\n")[0].count(",") else ","
+    reader = csv.reader(io.StringIO(text), delimiter=delimiter)
     rows = [r for r in reader if r]
     if not rows:
         return [], []
@@ -89,7 +104,7 @@ def _find_col(header: list[str], *names: str) -> int:
     return -1
 
 
-def _collect_csvs(paths: list[str], tmpdir: str) -> tuple[dict[str, str], dict[str, str]]:
+def _collect_csvs(paths: list[str]) -> tuple[dict[str, str], dict[str, str]]:
     """Return ({logical_name: csv_text}, {logical_name: source_export}) from zips/dirs/loose csvs.
 
     The second map records which export each CSV came from (the zip, or the
@@ -121,7 +136,7 @@ def _collect_csvs(paths: list[str], tmpdir: str) -> tuple[dict[str, str], dict[s
                     for info in z.namelist():
                         if info.lower().endswith(".csv"):
                             with z.open(info) as f:
-                                add(info, f.read().decode("utf-8-sig", "replace"), path)
+                                add(info, f.read().decode("utf-8-sig", "replace"), os.path.join(path, os.path.dirname(info)))
             except zipfile.BadZipFile:
                 print(f"warning: not a valid zip, skipping: {path}", file=sys.stderr)
         elif low.endswith(".csv"):
@@ -130,70 +145,17 @@ def _collect_csvs(paths: list[str], tmpdir: str) -> tuple[dict[str, str], dict[s
 
     for p in paths:
         if os.path.isdir(p):
-            for root, _dirs, files in os.walk(p):
-                for fn in files:
+            for root, dirs, files in os.walk(p):
+                dirs.sort()
+                for fn in sorted(files):
                     handle_file(os.path.join(root, fn))
         else:
             handle_file(p)
     return out, src
 
 
-# Performance-report members. Coverage and drilldown CSVs are not in here, so
-# they always survive the search-type filter below.
-_PERF_FILES = {
-    "queries.csv", "pages.csv", "countries.csv", "devices.csv",
-    "dates.csv", "chart.csv", "filters.csv", "search appearance.csv",
-    "pairs.csv",
-}
-
-
 def _basename_of(key: str) -> str:
-    return key.split("#", 1)[0].lower()
-
-
-def _search_types(csvs: dict[str, str], src: dict[str, str]) -> dict[str, str]:
-    """Map source export -> declared search type, read from its Filters.csv."""
-    types: dict[str, str] = {}
-    for key, text in csvs.items():
-        if _basename_of(key) != "filters.csv":
-            continue
-        _header, rows = _read_csv(text)
-        for row in rows:
-            if len(row) >= 2 and row[0].strip().lower() == "search type":
-                types[src.get(key, "")] = row[1].strip().lower()
-    return types
-
-
-def _split_by_search_type(
-    csvs: dict[str, str], src: dict[str, str], prefer: str
-) -> tuple[dict[str, str], str, dict[str, int]]:
-    """Keep one search type's performance data; drop the rest.
-
-    Web and Image exports describe the same URLs from different indexes.
-    Merging them double-counts every page and surfaces the duplicates as
-    parameter cannibalization, which is an artifact rather than a finding.
-    """
-    types = _search_types(csvs, src)
-    present = {t for t in types.values() if t}
-    if len(present) <= 1:
-        return csvs, (next(iter(present)) if present else ""), {}
-
-    if prefer and prefer.lower() in present:
-        keep = prefer.lower()
-    elif "web" in present:
-        keep = "web"
-    else:
-        keep = sorted(present)[0]
-
-    kept: dict[str, str] = {}
-    dropped: dict[str, int] = {}
-    for key, text in csvs.items():
-        t = types.get(src.get(key, ""))
-        if t and t != keep and _basename_of(key) in _PERF_FILES:
-            dropped[t] = dropped.get(t, 0) + 1
-            continue
-        kept[key] = text
-    return kept, keep, dropped
+    return os.path.basename(key).split("#", 1)[0].lower()
 
 
 def _classify_url(url: str) -> str:
@@ -230,15 +192,184 @@ class Report:
         self.not_indexed: list[dict] = []     # drilldown table
         self.pairs: list[dict] = []           # page+query rows (API only)
         self.drill_issue: str = ""
+        self.previous = None
+        self.ai = None
+        self.label = ""
+        self.source = ""
+        self.search_type = ""
+        self.bounds = ()
+        self.notes = []
+        self.files = {}
+
+    def warn(self, message):
+        self.notes.append(message)
+        print(message, file=sys.stderr)
+
+    def period(self):
+        dates = [d["date"] for d in self.dates if re.fullmatch(r"\d{4}-\d{2}-\d{2}", d["date"])]
+        return (min(dates), max(dates)) if dates else self.bounds
+
+    def totals(self):
+        return self.dates or self.devices or self.countries or self.queries or self.pages
 
 
-def _ingest(csvs: dict[str, str]) -> Report:
+DIMENSIONS = {
+    "queries": "query queries zoekopdrachten zoekopdracht suchanfrage suchanfragen requete requetes consulta consultas zapytania zapytanie upit upiti",
+    "pages": "url page pages seite seiten pagina paginas pagine toppagina toppaginas strona strony stranica stranice",
+    "dates": "date dates datum fecha data",
+    "countries": "country countries land lander pays pais paises paese paesi kraj kraje drzava drzave zemlja zemlje",
+    "devices": "device devices gerat gerate appareil appareils dispositivo dispositivos dispositivi apparaat apparaten urzadzenie urzadzenia uredaj uredaji",
+}
+METRICS = {
+    "clicks": "clicks klicks clics clic cliques klikken klikniecia klikniec klikovi klikova",
+    "impressions": "impressions impressionen impresiones impressioni impressoes vertoningen wyswietlenia wyswietlen prikazi prikaza pojavljivanja",
+    "ctr": "ctr tctr tcl taux",
+    "position": "position posicion posizione posicao positie pozycja polozaj pozicija",
+}
+LABELS = dict(queries="query", pages="url", countries="country", devices="device", dates="date")
+
+
+def _fold(value):
+    return "".join(c for c in unicodedata.normalize("NFD", value.casefold().replace("đ", "d")) if not unicodedata.combining(c))
+
+
+def _dimension(value):
+    words = set(re.findall(r"\w+", _fold(value)))
+    return next((k for k, names in DIMENSIONS.items() if words.intersection(names.split())), "")
+
+
+def _metric(value):
+    words = _fold(value).split()
+    for metric, names in METRICS.items():
+        for i, word in enumerate(words):
+            if word.strip("():") in names.split():
+                period = " ".join(value.split()[:i] + value.split()[i+1:]).strip(" :-()")
+                return metric, period
+    return "", ""
+
+
+def _comma_decimal(rows, columns, header):
+    for i in ("position", "ctr", "clicks", "impressions"):
+        for col in columns:
+            if i not in col:
+                continue
+            for row in rows:
+                if len(row) <= col[i]:
+                    continue
+                cell = row[col[i]].strip(" %")
+                if "," in cell or "." in cell:
+                    return cell.rfind(",") > cell.rfind(".") if i in ("position", "ctr") else "." in cell
+    return bool(set(_fold(" ".join(header)).split()) & set(METRICS["clicks"].split()[1:]))
+
+
+def _performance(report, name, header, rows):
+    dims = [_dimension(h) for h in header]
+    bucket = dims[0]
+    metrics = [_metric(h) for h in header]
+    compare = sum(metric == "clicks" for metric, _ in metrics) > 1
+    columns = {}
+    for i, (metric, period) in enumerate(metrics):
+        if metric:
+            columns.setdefault(period if compare else "", {})[metric] = i
+    periods = [key for key, col in columns.items() if {"clicks", "impressions"} <= col.keys()]
+    if not periods and len(header) == 5 and rows and all(
+            len(row) == 5 and all(re.fullmatch(r"[\d.,%\s]+", x) for x in row[1:]) for row in rows):
+        columns = {"": dict(clicks=1, impressions=2, ctr=3, position=4)}
+        periods = [""]
+        report.warn(f"{name} uses the standard column order. Check the headers.")
+    if not periods or (compare and len(periods) != 2):
+        return False
+    if not bucket and _fold(header[0]) in {"search appearance", "search type", "search feature"}:
+        return False
+    if not bucket:
+        bucket = _dimension(_basename_of(name).removeprefix("ai_").removesuffix(".csv"))
+        if _basename_of(name) in ("chart.csv", "dates.csv"):
+            bucket = "dates"
+    if not bucket and len(header) == 5 and rows and rows[0] and not any(dims):
+        first = rows[0][0]
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", first):
+            bucket = "dates"
+        elif first.lower() in ("desktop", "mobile", "tablet"):
+            bucket = "devices"
+        else:
+            bucket = "pages" if first.startswith(("/", "http")) else "queries"
+        report.warn(f"{name} uses column order. Assuming {bucket}.")
+    if not bucket:
+        return False
+    if "pages" in dims and "queries" in dims:
+        bucket = "pairs"
+    if len(periods) == 2:
+        if "previous" in periods[0].lower():
+            periods.reverse()
+        if not report.previous:
+            report.previous = Report()
+    comma = _comma_decimal(rows, columns.values(), header)
+    for target, label in zip((report, report.previous), periods):
+        if label:
+            target.label = label
+            dates = re.findall(r"\d{4}-\d{2}-\d{2}", label)
+            if len(dates) == 2:
+                target.bounds = tuple(dates)
+        col = columns[label]
+        dest = getattr(target, bucket)
+        if bucket in target.files:
+            report.warn(f"Using {target.files[bucket]}, skipping {name}. Compare with current/ and previous/ folders.")
+            continue
+        target.files[bucket] = name
+        dim_cols = ("pages", "queries") if bucket == "pairs" else (bucket,)
+        keys = {LABELS[d]: dims.index(d) if d in dims else 0 for d in dim_cols}
+        if bucket == "dates" and len(periods) == 2 and dims.count("dates") == 2:
+            keys["date"] = [i for i, d in enumerate(dims) if d == "dates"][periods.index(label)]
+        required = max(*keys.values(), col["clicks"], col["impressions"])
+        for row in rows:
+            if len(row) <= required:
+                continue
+            record = {k: row[i].strip() for k, i in keys.items()}
+            if not all(record.values()):
+                continue
+            if bucket == "dates" and re.fullmatch(r"\d{1,2}[./]\d{1,2}[./]\d{4}", record["date"]):
+                raw = record["date"]
+                fmt = "%m/%d/%Y" if "/" in raw and not comma else "%d/%m/%Y"
+                try:
+                    record["date"] = dt.datetime.strptime(raw.replace(".", "/"), fmt).date().isoformat()
+                except ValueError:
+                    report.warn(f"{name} has an invalid date {raw}. Check the range.")
+            clicks = int(_num(row[col["clicks"]], comma))
+            impressions = int(_num(row[col["impressions"]], comma))
+            pos = row[col["position"]] if col.get("position", len(row)) < len(row) else ""
+            record.update(clicks=clicks, impressions=impressions,
+                          ctr=clicks / impressions if impressions else 0.0,
+                          position=_num(pos, comma) or None)
+            dest.append(record)
+    if rows and not getattr(report, bucket):
+        return False
+    return True
+
+
+def _ingest(csvs, sources=None, prefer="web"):
+    reports = {}
     r = Report()
     for name, text in csvs.items():
-        header, rows = _read_csv(text)
-        if not header:
+        source = sources[name] if sources else ""
+        export = reports.setdefault(source, Report())
+        base = _basename_of(name)
+        try:
+            header, rows = _read_csv(text)
+        except csv.Error as error:
+            r.warn(f"Cannot read {name} ({error})")
             continue
         h = [c.strip().lower() for c in header]
+        if h == ["filter", "value"] or (base == "filters.csv" and len(h) == 2):
+            for row in rows:
+                if len(row) < 2:
+                    continue
+                if row[0].lower() == "search type":
+                    export.search_type = row[1].strip().lower()
+                if "date" in row[0].lower():
+                    dates = re.findall(r"\d{4}-\d{2}-\d{2}", row[1])
+                    if len(dates) == 2:
+                        export.bounds = tuple(dates)
+            continue
 
         # --- Coverage drilldown table: URL,Last crawled ---
         if "url" in h and any("crawl" in c for c in h):
@@ -282,97 +413,158 @@ def _ingest(csvs: dict[str, str]) -> Report:
                 })
             continue
 
-        # --- Page+query pairs (API only; no GSC export has this shape) ---
-        #
-        # Checked BEFORE the generic performance branch on purpose. That branch
-        # buckets on column 0, and a pairs file leads with Page, so it would be
-        # merged into r.pages and double every page's clicks and impressions.
-        if ("clicks" in h and "impressions" in h
-                and any("quer" in c for c in h)
-                and any(c.startswith("page") or c.startswith("url") for c in h)):
-            cq = _find_col(header, "query")
-            cu = _find_col(header, "page", "url")
-            cc = _find_col(header, "clicks")
-            cimp = _find_col(header, "impressions")
-            cpos = _find_col(header, "position")
-            for row in rows:
-                if len(row) <= max(cq, cu) or not row[cq].strip() or not row[cu].strip():
-                    continue
-                r.pairs.append({
-                    "query": row[cq].strip(),
-                    "url": row[cu].strip(),
-                    "clicks": int(_num(row[cc])) if len(row) > cc else 0,
-                    "impressions": int(_num(row[cimp])) if len(row) > cimp else 0,
-                    "position": _num(row[cpos]) if cpos >= 0 and len(row) > cpos else 0.0,
-                })
-            continue
+        target = export
+        if base.startswith("ai_"):
+            if not export.ai:
+                export.ai = Report()
+            target = export.ai
+        if not header or not _performance(target, name, header, rows):
+            r.warn(f"Unrecognized file {name} in {source or '.'}. Check the headers and column order.")
+    return _select(reports, r, prefer)
 
-        # --- Performance breakdowns: have Clicks + Impressions + Position ---
-        if "clicks" in h and "impressions" in h and "position" in h:
-            cc = _find_col(header, "clicks")
-            cimp = _find_col(header, "impressions")
-            cctr = _find_col(header, "ctr")
-            cpos = _find_col(header, "position")
-            dim = header[0].strip().lower()
-            bucket = None
-            label = "name"
-            if "quer" in dim:
-                bucket, label = r.queries, "query"
-            elif "page" in dim or "url" in dim:
-                bucket, label = r.pages, "url"
-            elif "countr" in dim:
-                bucket, label = r.countries, "country"
-            elif "device" in dim:
-                bucket, label = r.devices, "device"
-            elif "date" in dim:
-                bucket, label = r.dates, "date"
-            else:
+
+def _select(reports, extra, prefer):
+    types = {x.search_type for x in reports.values() if x.search_type and x.files}
+    keep = next((t for t in (prefer.lower(), "web") if t in types), min(types, default=""))
+    exports = []
+    for source, report in reports.items():
+        extra.notes.extend(report.notes)
+        if report.ai:
+            extra.notes.extend(report.ai.notes)
+        if not (report.totals() or report.pairs or (report.ai and report.ai.files)):
+            continue
+        if report.search_type and report.search_type != keep:
+            extra.warn(f"Using {keep}. Ignored {source} ({', '.join(report.files.values())}) ({report.search_type}). Re-run with --search-type to select another.")
+            continue
+        report.source = source
+        exports.append(report)
+    if not exports:
+        return extra
+
+    current = next((x for x in exports if os.path.basename(x.source).lower() == "current"), exports[0])
+    previous = current.previous
+    for other in exports:
+        if other is current:
+            continue
+        a, b = current.period(), other.period()
+        named = {os.path.basename(x.source).lower() for x in (current, other)} == {"current", "previous"}
+        if not previous and not other.previous:
+            if a and b and a[1] < b[0]:
+                previous, current = current, other
                 continue
-            for row in rows:
-                if not row or not row[0].strip():
-                    continue
-                rec = {
-                    label: row[0].strip(),
-                    "clicks": int(_num(row[cc])) if len(row) > cc else 0,
-                    "impressions": int(_num(row[cimp])) if len(row) > cimp else 0,
-                    "ctr": _num(row[cctr]) / 100.0 if cctr >= 0 and len(row) > cctr else 0.0,
-                    "position": _num(row[cpos]) if cpos >= 0 and len(row) > cpos else 0.0,
-                }
-                bucket.append(rec)
+            if (a and b and b[1] < a[0]) or (named and not (a and b)):
+                previous = other
+                continue
+        extra.warn(f"Using {current.source} ({', '.join(current.files.values())}). Skipped {other.source} "
+                   f"({', '.join(other.files.values())}) because periods overlap, are unknown or a comparison "
+                   "is already selected. To compare, put the two exports in current/ and previous/ "
+                   "with separate date ranges, or use Google's Compare export.")
+    current.previous = previous
+    current.notes = extra.notes
+    current.coverage_issues = extra.coverage_issues
+    current.coverage_series = extra.coverage_series
+    current.not_indexed = extra.not_indexed
+    if previous:
+        previous.search_type = previous.search_type or current.search_type
+    return current
+
+
+def _clean_url(url):
+    path, _, query = url.split("#", 1)[0].partition("?")
+    params = [(key, value) for key, value in parse_qsl(query, keep_blank_values=True)
+              if not key.lower().startswith("utm_") and key.lower() not in
+              {"gclid", "fbclid", "msclkid", "dclid", "gbraid", "wbraid", "mc_cid", "mc_eid"}]
+    return path + ("?" + urlencode(params) if params else "")
+
+
+def _totals(rows):
+    clicks = sum(d["clicks"] for d in rows)
+    impressions = sum(d["impressions"] for d in rows)
+    return dict(clicks=clicks, impressions=impressions, ctr=clicks / impressions if impressions else 0.0)
+
+
+def _baseline(r):
+    totals = r.totals()
+    weighted = sum(d["position"] * d["impressions"] for d in totals if d["position"])
+    weight = sum(d["impressions"] for d in totals if d["position"])
+    if r.search_type in ("discover", "googlenews"):
+        weight = 0
+    return {**_totals(totals), "impression_weighted_position": round(weighted / weight, 2) if weight else None,
+            "queries_tracked": len(r.queries), "pages_tracked": len(r.pages)}
+
+
+def _coverage(r, baseline):
+    period = r.period()
+    coverage = dict(period=period, label=r.label, warnings=[])
+    if r.dates and (r.queries or "queries" in r.files):
+        sample = _totals(r.queries)
+        for key in ("clicks", "impressions"):
+            if baseline[key]:
+                coverage[key] = sample[key] / baseline[key]
+    if period:
+        for start, end, kind, message in ANOMALIES:
+            if kind == "discover" and r.search_type and r.search_type != "discover":
+                continue
+            if kind == "search" and r.search_type in ("discover", "googlenews"):
+                continue
+            if period[1] >= start and period[0] <= end:
+                coverage["warnings"].append(f"{start}{'' if start == end else ' to ' + end}. {message}")
+    if coverage["warnings"]:
+        coverage["source"] = ANOMALY_SOURCE
+    return coverage
+
+
+MIN_CLICK_CHANGE = 3  # one or two clicks more or less say nothing
+
+
+def _changes(current, previous, baseline, before):
+    changes = {"previous": before, "current": baseline,
+               "click_delta": baseline["clicks"] - before["clicks"]}
+    for bucket, key in (("pages", "url"), ("queries", "query")):
+        old, new = collections.Counter(), collections.Counter()
+        for side, window in ((old, previous), (new, current)):
+            for x in getattr(window, bucket):
+                side[x[key].split("#")[0] if key == "url" else x[key]] += x["clicks"]
+        if not old or not new:
             continue
-    return r
-
-
-def _clean_url(url: str) -> str:
-    return url.split("?", 1)[0].split("#", 1)[0]
+        moves = []
+        for name in sorted(old.keys() | new.keys()):
+            a, b = old.get(name, 0), new.get(name, 0)
+            if abs(a - b) >= MIN_CLICK_CHANGE:
+                moves.append({key: name, "previous": a, "current": b, "delta": b-a,
+                              "missing": name not in old or name not in new})
+        moves.sort(key=lambda x: x["delta"])
+        changes[bucket] = {"lost": [x for x in moves if x["delta"] < 0][:10],
+                           "gained": [x for x in reversed(moves) if x["delta"] > 0][:10]}
+    return changes
 
 
 def analyze(r: Report, brand: list[str], min_imp: int) -> dict:
-    f: dict = {}
-
-    # Baseline totals: prefer the date series (authoritative), else devices.
-    if r.dates:
-        tot_clicks = sum(d["clicks"] for d in r.dates)
-        tot_imp = sum(d["impressions"] for d in r.dates)
-    elif r.devices:
-        tot_clicks = sum(d["clicks"] for d in r.devices)
-        tot_imp = sum(d["impressions"] for d in r.devices)
-    else:
-        tot_clicks = sum(q["clicks"] for q in r.queries)
-        tot_imp = sum(q["impressions"] for q in r.queries)
-    wpos = (sum(q["position"] * q["impressions"] for q in r.queries) /
-            sum(q["impressions"] for q in r.queries)) if r.queries else 0.0
-    f["baseline"] = {
-        "clicks": tot_clicks,
-        "impressions": tot_imp,
-        "ctr": (tot_clicks / tot_imp) if tot_imp else 0.0,
-        "impression_weighted_position": round(wpos, 2),
-        "queries_tracked": len(r.queries),
-        "pages_tracked": len(r.pages),
-    }
+    baseline = _baseline(r)
+    tot_imp = baseline["impressions"]
+    f = {"coverage": _coverage(r, baseline), "baseline": baseline, "notes": r.notes}
+    before = _baseline(r.previous) if r.previous else None
+    if before:
+        f["previous_coverage"] = _coverage(r.previous, before)
+        f["changes"] = _changes(r, r.previous, baseline, before)
+        start, end = ANOMALIES[0][:2]
+        periods = [r.period(), r.previous.period()]
+        if (all(periods) and r.search_type not in ("discover", "googlenews")
+                and sum(a <= end and b >= start for a, b in periods) == 1):
+            f["changes"]["warning"] = "Because of the Google data error, impressions, CTR and position cannot be compared. Only clicks can."
+    for window, key in ((r, "ai_features"), (r.previous, "previous_ai_features")):
+        if not window or not window.ai:
+            continue
+        totals = baseline if window is r else before
+        ai = _totals(window.ai.totals())
+        for metric in ("clicks", "impressions"):
+            ai[metric + "_share"] = ai[metric] / totals[metric] if totals[metric] else None
+        ai["top_pages"] = sorted(window.ai.pages, key=lambda x: -x["clicks"])[:5]
+        ai["search_type"] = window.search_type or "web"
+        f[key] = ai if window.ai.totals() else {"status": "no rows"}
 
     # Branded vs non-branded
-    if brand:
+    if brand and r.queries:
         bl = [b.lower() for b in brand if b.strip()]
         def is_brand(q: str) -> bool:
             ql = q.lower()
@@ -386,7 +578,7 @@ def analyze(r: Report, brand: list[str], min_imp: int) -> dict:
 
     # Striking distance: page-2 queries (pos 11-20) with real impressions.
     striking = sorted(
-        [q for q in r.queries if 10.5 < q["position"] <= 20.5 and q["impressions"] >= min_imp],
+        [q for q in r.queries if q["position"] and 10.5 < q["position"] <= 20.5 and q["impressions"] >= min_imp],
         key=lambda q: -q["impressions"],
     )
     f["striking_distance"] = striking[:30]
@@ -394,7 +586,7 @@ def analyze(r: Report, brand: list[str], min_imp: int) -> dict:
     # Page-1 low CTR: pos <=10, impressions >= min, actual CTR far below expected.
     ctr_outliers = []
     for q in r.queries:
-        if q["position"] <= 10.5 and q["impressions"] >= min_imp:
+        if q["position"] and q["position"] <= 10.5 and q["impressions"] >= min_imp:
             exp = EXPECTED_CTR.get(round(q["position"]), PAGE2_CTR)
             if q["ctr"] < exp * 0.4:  # under 40% of expected = snippet/intent problem
                 ctr_outliers.append({**q, "expected_ctr": round(exp, 3)})
@@ -402,17 +594,23 @@ def analyze(r: Report, brand: list[str], min_imp: int) -> dict:
 
     # Zero-click high-impression
     f["zero_click"] = sorted(
-        [q for q in r.queries if q["clicks"] == 0 and q["impressions"] >= max(min_imp, 10)],
+        [q for q in r.queries if q["clicks"] == 0 and q["impressions"] >= max(min_imp, 10)
+         and not (q["position"] and q["position"] <= 10.5)],  # those are in the table above
         key=lambda q: -q["impressions"],
     )[:30]
 
-    # Parameter-duplicate cannibalization (same clean URL indexed under variants)
+    paths = {}
     groups: dict[str, list[dict]] = {}
     for p in r.pages:
-        groups.setdefault(_clean_url(p["url"]), []).append(p)
+        if "#" in p["url"]:  # a link Google shows to a section of the page, not a second address
+            continue
+        clean = _clean_url(p["url"])
+        paths.setdefault(clean.split("?", 1)[0], set()).add(clean)
+        groups.setdefault(clean, []).append(p)
+    f["parameter_checks"] = {path: sorted(urls) for path, urls in paths.items() if len(urls) > 1}
     dup = []
     for clean, variants in groups.items():
-        if len(variants) > 1:
+        if len({v["url"] for v in variants}) > 1:
             dup.append({
                 "clean_url": clean,
                 "variants": sorted(variants, key=lambda p: -p["impressions"]),
@@ -430,6 +628,8 @@ def analyze(r: Report, brand: list[str], min_imp: int) -> dict:
     if r.pairs:
         by_query: dict[str, list[dict]] = {}
         for row in r.pairs:
+            if "#" in row["url"]:
+                continue
             by_query.setdefault(row["query"], []).append(row)
         cannibal = []
         for query, hits in by_query.items():
@@ -481,18 +681,25 @@ def analyze(r: Report, brand: list[str], min_imp: int) -> dict:
             buckets[c["reason"]] = buckets.get(c["reason"], 0) + c["pages"]
         f["coverage_issues"] = buckets
     if r.coverage_series:
-        first = r.coverage_series[0]
-        last = r.coverage_series[-1]
+        first = min(r.coverage_series, key=lambda x: x["date"])
+        last = max(r.coverage_series, key=lambda x: x["date"])
+        intentional = sum(issue["pages"] for issue in r.coverage_issues if re.search(
+            r"page with redirect|alternate .*canonical|canonical alternate|noindex|blocked by robots|robots.txt block|^redirects?$", issue["reason"], re.I))
+        unexplained = max(0, last["not_indexed"] - intentional)
+        candidate = "insufficient exclusion details"
+        if r.coverage_issues:
+            if unexplained > last["indexed"]:
+                candidate = "index-starvation candidate"
+            elif unexplained > last["indexed"] * 0.5:
+                candidate = "index-bloat candidate"
+            else:
+                candidate = "no candidate above threshold"
         f["coverage_trend"] = {
             "first": first, "last": last,
             "indexed_delta": last["indexed"] - first["indexed"],
             "not_indexed_delta": last["not_indexed"] - first["not_indexed"],
-            "diagnosis": (
-                "index-starvation (more pages excluded than indexed)"
-                if last["not_indexed"] > last["indexed"]
-                else "index-bloat risk" if last["not_indexed"] > last["indexed"] * 0.5
-                else "healthy"
-            ),
+            "intentional_exclusions": intentional,
+            "candidate": candidate,
         }
 
     # Not-indexed URL categorization
@@ -513,16 +720,80 @@ def _pct(x: float) -> str:
     return f"{x * 100:.2f}%"
 
 
+def _position(value):
+    return f"{value:.1f}" if value else "n/a"
+
+
 def to_markdown(f: dict) -> str:
     o: list[str] = ["# GSC parsed findings", ""]
+    o += ["## Coverage", ""]
+    for label, key in (("Current", "coverage"), ("Previous", "previous_coverage")):
+        if key not in f:
+            continue
+        coverage = f[key]
+        dates = " to ".join(coverage["period"]) or "dates unknown"
+        if coverage["label"]:
+            dates = coverage["label"] + " (" + dates + ")"
+        o.append(f"- {label} {dates}")
+        if "clicks" in coverage or "impressions" in coverage:
+            shares = [f"{_pct(coverage[m])} of {m}" for m in ("clicks", "impressions") if m in coverage]
+            o.append("  - Query rows explain " + " and ".join(shares) + " in the date totals.")
+        else:
+            o.append("  - Query coverage unavailable.")
+        for warning in coverage["warnings"]:
+            o.append(f"  - **Warning** {warning}")
+    if any(f.get(k, {}).get("warnings") for k in ("coverage", "previous_coverage")):
+        o.append(f"- Google data anomalies {ANOMALY_SOURCE}")
+    o.extend(f"- {note}" for note in f["notes"])
+    o.append("")
     b = f["baseline"]
     o += [
         "## Baseline",
-        f"- Clicks: **{b['clicks']}**  |  Impressions: **{b['impressions']}**  |  CTR: **{_pct(b['ctr'])}**",
-        f"- Impression-weighted avg position: **{b['impression_weighted_position']}**",
-        f"- Queries tracked: {b['queries_tracked']}  |  Pages tracked: {b['pages_tracked']}",
-        "",
+        f"- **{b['clicks']}** clicks | **{b['impressions']}** impressions | **{_pct(b['ctr'])}** CTR",
+        f"- {b['queries_tracked']} queries tracked | {b['pages_tracked']} pages tracked",
     ]
+    if b["impression_weighted_position"] is not None:
+        o.append(f"- Impression-weighted avg position **{b['impression_weighted_position']}**")
+    o.append("")
+    if "changes" in f:
+        changes = f["changes"]
+        before = changes["previous"]
+        o += ["## What changed", "", "Previous -> current", "",
+              f"- Clicks {before['clicks']} -> {b['clicks']} ({changes['click_delta']:+})"]
+        if "warning" in changes:
+            o.extend(["", "**Warning** " + changes["warning"]])
+        else:
+            o += [f"- Impressions {before['impressions']} -> {b['impressions']}",
+                  f"- CTR {_pct(before['ctr'])} -> {_pct(b['ctr'])}"]
+            if before["impression_weighted_position"] and b["impression_weighted_position"]:
+                o.append(f"- Position {before['impression_weighted_position']} -> {b['impression_weighted_position']}")
+        for kind, field in (("pages", "url"), ("queries", "query")):
+            if kind not in changes:
+                continue
+            for direction, moves in changes[kind].items():
+                if moves:
+                    o += ["", f"### {kind.title()} that {direction} the most clicks", ""]
+                for move in moves:
+                    note = " (missing from one export, counted as 0)" if move["missing"] else ""
+                    o.append(f"- `{move[field]}` {move['previous']} -> {move['current']} ({move['delta']:+}){note}")
+        o += ["", f"_Changes under {MIN_CLICK_CHANGE} clicks are left out._", ""]
+    for key, title in (("ai_features", "AI features"), ("previous_ai_features", "AI features in the previous period")):
+        if key not in f:
+            continue
+        ai = f[key]
+        o.append("## " + title)
+        if "status" in ai:
+            o.append(ai["status"])
+        else:
+            o.append(f"- {ai['clicks']} clicks | {ai['impressions']} impressions | {_pct(ai['ctr'])} CTR")
+            shares = [f"{_pct(ai[m + '_share'])} of {m}" for m in ("clicks", "impressions") if ai[m + "_share"] is not None]
+            if shares:
+                o.append(f"- Share of {ai['search_type']} totals is " + " and ".join(shares) + ".")
+            if ai["top_pages"]:
+                o.append("- Top pages by clicks")
+            for page in ai["top_pages"]:
+                o.append(f"  - `{page['url']}` {page['clicks']} clicks and {page['impressions']} impressions")
+        o.append("")
     if "branded_split" in f:
         bs = f["branded_split"]
         o += [
@@ -546,25 +817,29 @@ def to_markdown(f: dict) -> str:
         o.append(f"| query | clicks | impr | CTR | pos |{' expected CTR |' if extra=='exp' else ''}")
         o.append(f"|---|--:|--:|--:|--:|{'--:|' if extra=='exp' else ''}")
         for q in rows:
-            line = f"| {q['query']} | {q['clicks']} | {q['impressions']} | {_pct(q['ctr'])} | {q['position']:.1f} |"
+            line = f"| {q['query']} | {q['clicks']} | {q['impressions']} | {_pct(q['ctr'])} | {_position(q['position'])} |"
             if extra == "exp":
                 line += f" {_pct(q.get('expected_ctr', 0))} |"
             o.append(line)
         o.append("")
 
-    qtable("Striking distance (pos 11-20, quick wins)", f.get("striking_distance", []))
-    qtable("Page-1 CTR underperformers (snippet/intent problem)", f.get("ctr_underperformers", []), "exp")
-    qtable("Zero-click high-impression queries", f.get("zero_click", []))
+    if b["queries_tracked"]:
+        qtable("Striking distance (pos 11-20, quick wins)", f.get("striking_distance", []))
+        qtable("Page-1 CTR underperformers (snippet/intent problem)", f.get("ctr_underperformers", []), "exp")
+        qtable("Seen but never clicked, below page 1", f.get("zero_click", []))
 
-    o.append("## Parameter-duplicate cannibalization")
+    if f["parameter_checks"]:
+        o.append("## Same path, different parameters: check")
+        for path, urls in f["parameter_checks"].items():
+            o.append(f"- `{path}` may serve different content. Check " + ", ".join(f"`{url}`" for url in urls))
+        o.append("")
     if f.get("param_cannibalization"):
+        o.append("## Tracking parameter duplicates")
         for d in f["param_cannibalization"]:
-            o.append(f"- `{d['clean_url']}`: {len(d['variants'])} indexed variants, {d['total_impressions']} impr total")
+            o.append(f"- `{d['clean_url']}`: {len(d['variants'])} tracking variants, {d['total_impressions']} impr total")
             for v in d["variants"]:
-                o.append(f"    - {v['impressions']} impr, pos {v['position']:.1f}: `{v['url']}`")
-    else:
-        o.append("_none detected_")
-    o.append("")
+                o.append(f"    - {v['impressions']} impr, pos {_position(v['position'])}: `{v['url']}`")
+        o.append("")
 
     if "query_cannibalization" in f:
         o.append("## Shared-query candidates (from page+query pairs; investigate before merging)")
@@ -584,7 +859,7 @@ def to_markdown(f: dict) -> str:
                 for pg in d["pages"]:
                     o.append(
                         f"    - {pg['impressions']} impr, {pg['clicks']} clicks, "
-                        f"pos {pg['position']:.1f}: `{pg['url']}`"
+                        f"pos {_position(pg['position'])}: `{pg['url']}`"
                     )
                 if d["split_mismatch"]:
                     o.append(
@@ -605,7 +880,8 @@ def to_markdown(f: dict) -> str:
         o += ["## Coverage trend",
               f"- {t['first']['date']}: {t['first']['indexed']} indexed / {t['first']['not_indexed']} not indexed",
               f"- {t['last']['date']}: {t['last']['indexed']} indexed / {t['last']['not_indexed']} not indexed",
-              f"- Diagnosis: **{t['diagnosis']}**", ""]
+              f"- {t['intentional_exclusions']} pages had intentional exclusions.",
+              f"- **{t['candidate']}**", ""]
     if "not_indexed" in f:
         ni = f["not_indexed"]
         o.append(f"## Not-indexed URLs ({ni['total']} total)")
@@ -634,32 +910,18 @@ def main() -> int:
     )
     args = ap.parse_args()
 
-    with tempfile.TemporaryDirectory() as tmp:
-        csvs, sources = _collect_csvs(args.paths, tmp)
+    csvs, sources = _collect_csvs(args.paths)
     if not csvs:
         print("No CSV files found in the given paths.", file=sys.stderr)
         return 2
 
-    csvs, kept_type, dropped = _split_by_search_type(csvs, sources, args.search_type)
-    if dropped:
-        others = ", ".join(f"{t} ({n} files)" for t, n in sorted(dropped.items()))
-        print(
-            f"note: the given paths hold more than one search type. Parsed '{kept_type}' "
-            f"and ignored {others}. Merging them would double-count every page. "
-            f"Re-run with --search-type to read another one.",
-            file=sys.stderr,
-        )
-    elif kept_type:
-        print(f"note: search type '{kept_type}'.", file=sys.stderr)
-    if kept_type in ("discover", "googlenews"):
-        print(f"note: '{kept_type}' has no query or position data. Ignore the query, branded "
-              f"and position sections; only clicks, impressions and CTR by page mean anything.",
-              file=sys.stderr)
-
-    report = _ingest(csvs)
-    if not (report.queries or report.pages or report.coverage_issues or report.not_indexed):
-        print("No recognizable GSC performance or coverage data found.", file=sys.stderr)
-        return 2
+    report = _ingest(csvs, sources, args.search_type)
+    if report.search_type:
+        print(f"note: search type '{report.search_type}'.", file=sys.stderr)
+    valid = bool(report.totals() or report.pairs or report.coverage_issues or report.not_indexed
+                 or report.coverage_series or (report.ai and report.ai.totals()))
+    if not valid:
+        report.warn("No recognizable GSC performance or coverage data found.")
 
     brand = [b for b in args.brand.split(",") if b.strip()]
     findings = analyze(report, brand, args.min_impressions)
@@ -671,7 +933,7 @@ def main() -> int:
         print(f"Wrote {args.out}")
     else:
         print(out)
-    return 0
+    return 0 if valid else 2
 
 
 if __name__ == "__main__":

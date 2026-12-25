@@ -2,7 +2,7 @@
 
 **This is a method, not a template.** You do not fill this file in. Following the steps below produces a *separate* file, your voice profile, which you keep in your own private config and point the skill at. This method file is generic and shareable; the profile it produces is personal data, so keep it private and never ship it in a public bundle.
 
-The ban catalog has a ceiling. Remove every tell from a draft and you get text that is clean and correct but still generic, with nothing of the author in it. What makes text read as a specific person was never the absence of `delve`; it is a set of habits the author does not know they have. This file is the method for extracting those habits from your real writing and turning them into a profile the Build mode can load. An hour with your own sent emails buys more authenticity than any banned-word list.
+The ban catalog has a ceiling. Remove every tell from a draft and you get text that is clean and correct but still generic, with nothing of the author in it. What makes text read as a specific person was never the absence of `delve`; it is a set of habits the author does not know they have. This file is the method for extracting those habits from your real writing and turning them into a profile the skill can load. An hour with your own sent emails buys more authenticity than any banned-word list.
 
 ## Step 1: gather real samples
 
@@ -28,7 +28,7 @@ Write each move as one line with one or two short real examples from your sample
 
 ## Step 3: map your registers
 
-You are not one voice; you are one identity at different intensities. Map your real destinations (email, chat, docs, posts, specs) onto the A/B/C/D register model in `writing-with-intent.md`, and note what changes between them: where the softeners drop away, where fragments appear, where the wit is allowed out. The profile should say which moves are always on and which belong to one register only.
+You are not one voice; you are one identity at different intensities. Map your real destinations (email, chat, docs, posts, specs), and note what changes between them: where the softeners drop away, where fragments appear, where the wit is allowed out. The profile should say which moves are always on and which belong to one register only.
 
 ## Step 4: set a language ceiling (the vocabulary level you actually write at)
 

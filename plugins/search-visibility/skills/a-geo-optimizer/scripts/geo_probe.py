@@ -2,7 +2,7 @@
 """
 geo_probe.py - deterministic first phase of a GEO (AI search visibility) audit.
 
-Fetches what the skill's technical checklist tells the model to inspect by hand on every
+Fetches what would otherwise be inspected by hand on every
 run: robots.txt (per AI crawler: allowed, disallowed, unmentioned; Sitemap and
 Content-Signal lines), /llms.txt and /llms-full.txt (presence, size, first heading,
 format), and each page's JSON-LD blocks plus the head tags AI extraction depends on.
@@ -28,30 +28,53 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from html.parser import HTMLParser
+from typing import NamedTuple, Optional
 
-# Source of truth for this list: references/crawler-reference.md, section 1 (quick
-# reference table) and section 7 (other AI crawlers). The reference may not ship next to
-# this script, so the tokens are embedded; update both together. Tier decides severity
-# when a crawler is disallowed: "search" builds the index AI answers cite (blocking drops
-# the site from those answers), "user" fetches a page when a person asks (vendors say
-# these may ignore robots.txt, so a block is partial), "training" only reduces long-term
-# model familiarity (or, for Google-Extended, Gemini grounding), "other" is smaller
-# platforms.
+
+class Crawler(NamedTuple):
+    owner: str
+    purpose: str
+    fallback: Optional[str] = None
+    tier: str = "other"
+
+
+# crawler-reference.md sections 1 to 7. Keep the existing reporting tiers for severity.
 CRAWLERS = {
-    "Googlebot": "search", "Bingbot": "search", "OAI-SearchBot": "search",
-    "Claude-SearchBot": "search", "PerplexityBot": "search",
-    "ChatGPT-User": "user", "Claude-User": "user", "Perplexity-User": "user", "Google-Agent": "user",
-    "GPTBot": "training", "ClaudeBot": "training", "Google-Extended": "training",
-    "Applebot": "other", "Applebot-Extended": "other", "meta-externalagent": "other",
-    "Meta-WebIndexer": "other", "Amazonbot": "other", "Amzn-SearchBot": "other",
-    "MistralAI-Index": "other", "MistralAI-User": "other", "MistralAI-Training": "other",
-    "Amzn-User": "other", "DuckAssistBot": "other",
-    "Bytespider": "other", "cohere-ai": "other",
+    "Googlebot": Crawler("Google", "search", tier="search"),
+    "Bingbot": Crawler("Microsoft", "search", tier="search"),
+    "OAI-SearchBot": Crawler("OpenAI", "search", tier="search"),
+    "Claude-SearchBot": Crawler("Anthropic", "search", tier="search"),
+    "PerplexityBot": Crawler("Perplexity", "search", tier="search"),
+    "ChatGPT-User": Crawler("OpenAI", "user fetch", tier="user"),
+    "Claude-User": Crawler("Anthropic", "user fetch", tier="user"),
+    "Perplexity-User": Crawler("Perplexity", "user fetch", tier="user"),
+    "Google-Agent": Crawler("Google", "agent", tier="user"),
+    "GPTBot": Crawler("OpenAI", "training", tier="training"),
+    "ClaudeBot": Crawler("Anthropic", "training", tier="training"),
+    "Google-Extended": Crawler("Google", "training", tier="training"),
+    "Applebot": Crawler("Apple", "search", "Googlebot"),
+    "Applebot-Extended": Crawler("Apple", "training"),
+    "meta-externalagent": Crawler("Meta", "training"),
+    "Meta-WebIndexer": Crawler("Meta", "search"),
+    "Meta-ExternalFetcher": Crawler("Meta", "user fetch"),
+    "FacebookExternalHit": Crawler("Meta", "user fetch"),
+    "Amazonbot": Crawler("Amazon", "training"),
+    "Amzn-SearchBot": Crawler("Amazon", "search", "other search bots"),
+    "Amzn-User": Crawler("Amazon", "user fetch"),
+    "MistralAI-Index": Crawler("Mistral", "search"),
+    "MistralAI-User": Crawler("Mistral", "user fetch"),
+    "MistralAI-Training": Crawler("Mistral", "training"),
+    "DuckAssistBot": Crawler("DuckDuckGo", "user fetch"),
+    "Bytespider": Crawler("ByteDance", "training"),
+    "cohere-ai": Crawler("Cohere", "training"),
+    "OAI-AdsBot": Crawler("OpenAI", "agent"),
+    "Claude-Agent": Crawler("Anthropic", "agent"),
+    "CCBot": Crawler("Common Crawl", "training", tier="training"),
 }
+CRAWLERS_BY_NAME = {name.lower(): bot for name, bot in CRAWLERS.items()}
 TIER_SEVERITY = {"search": "high", "user": "medium", "training": "medium", "other": "low"}
 
-# Fields per @type, from references/technical-checklist.md section 3 templates and the
-# entity checks in SKILL.md step 2. First tuple is required (missing = medium), second is
+# Fields per @type. First tuple is required (missing = medium), second is
 # recommended (missing = low). Aliases map subtypes onto the template they follow.
 SCHEMA_FIELDS = {
     "Organization": (("name", "url"), ("logo", "sameAs", "address")),
@@ -94,11 +117,13 @@ def fetch(url, timeout):
             raw = resp.read(MAX_BODY_BYTES)
             out["http_status"] = resp.status
             out["final_url"] = resp.geturl()
+            out["robots_tags"] = resp.headers.get_all("X-Robots-Tag", [])
             out["content_type"] = resp.headers.get_content_type()
             charset = resp.headers.get_content_charset() or "utf-8"
     except urllib.error.HTTPError as e:
         # A 404 is an answer, not a failure: robots.txt or llms.txt may simply not exist.
         out["http_status"] = e.code
+        out["final_url"] = e.geturl() or url
         try:
             raw = e.read(MAX_BODY_BYTES)
         except Exception:  # noqa: BLE001 - the status is what matters here
@@ -187,15 +212,21 @@ def root_access(rules, target="/"):
     return ("allowed" if best[1] == "allow" else "disallowed"), f"{best[1].capitalize()}: {best[2]}"
 
 
-def crawler_status(groups, token):
-    own = [r for agents, rules in groups if token.lower() in agents for r in rules]
-    if any(token.lower() in agents for agents, _ in groups):
-        status, rule = root_access(own)
-        return {"status": status, "via": token, "rule": rule}
-    wildcard = [r for agents, rules in groups if "*" in agents for r in rules]
-    if any("*" in agents for agents, _ in groups):
-        status, rule = root_access(wildcard)
-        return {"status": status, "via": "*", "rule": rule}
+def crawler_status(groups, token, target="/"):
+    crawler = CRAWLERS_BY_NAME.get(token.lower())
+    fallback = crawler.fallback if crawler else None
+    for via in (token, fallback, "*"):
+        if not via:
+            continue
+        if via == "other search bots":
+            # The reference names no priority among search bots. Merge their explicit groups.
+            tokens = {name for name, bot in CRAWLERS_BY_NAME.items() if bot.purpose == "search" and name != token.lower()}
+        else:
+            tokens = {via.lower()}
+        matches = [rules for agents, rules in groups if tokens.intersection(agents)]
+        if matches:
+            status, rule = root_access((r for rules in matches for r in rules), target)
+            return {"status": status, "via": via, "rule": rule}
     return {"status": "unmentioned", "via": None, "rule": None}
 
 
@@ -219,7 +250,7 @@ def named_group_gaps(groups):
     return gaps
 
 
-def check_robots(origin, timeout, findings):
+def check_robots(origin, timeout, findings, pages):
     url = origin + "/robots.txt"
     got = fetch(url, timeout)
     data = {"url": url, "http_status": got["http_status"], "status": "present", "sitemaps": [],
@@ -255,13 +286,20 @@ def check_robots(origin, timeout, findings):
             sev = "high" if name in ("ai-input", "search") else "low"
             findings.append(finding("robots-content-signal", sev, url,
                                     f"{sig['line']} (User-agent: {', '.join(sig['agents']) or '?'})"))
-    for token, tier in CRAWLERS.items():
-        st = crawler_status(groups, token)
-        st["tier"] = tier
-        data["crawlers"][token] = st
-        if st["status"] == "disallowed":
-            findings.append(finding("robots-disallow", TIER_SEVERITY[tier], url,
-                                    f"{token} ({tier}) blocked by `{st['rule']}` under User-agent: {st['via']}"))
+    for page in pages:
+        final = page["final_url"]
+        parts = urllib.parse.urlsplit(final)
+        target = parts.path or "/"
+        if parts.query:
+            target += "?" + parts.query
+        for token, crawler in CRAWLERS.items():
+            st = crawler_status(groups, token, target)
+            st["tier"] = crawler.tier
+            page["crawlers"][token] = st
+            if st["status"] == "disallowed":
+                findings.append(finding("robots-disallow", TIER_SEVERITY[crawler.tier], final,
+                                        f"{token} ({crawler.purpose}) blocked by `{st['rule']}` under User-agent: {st['via']}"))
+    data["crawlers"] = pages[0]["crawlers"]
     # RFC 9309 2.2.1: a crawler obeys only the most specific group naming it, so a named
     # group does not inherit the `*` group's Disallow lines. Common template bug: named AI
     # bots get `Allow: /` while /admin/ etc. sit only under `*`.
@@ -277,13 +315,7 @@ LINK_RE = re.compile(r"\[[^\]]+\]\(https?://[^)\s]+\)")
 
 
 def llms_format_problems(text):
-    """Split llms.txt problems into what Lighthouse fails and what is only this plugin's reading of the spec.
-
-    The first list mirrors Lighthouse's llms-txt audit (core/audits/agentic/llms-txt.js): three regexes over
-    the raw text, an H1 anywhere, at least one [text](url) link, at least 50 characters. Nothing else fails
-    that audit. The second list is a heuristic from the llmstxt.org format, which puts the H1 first; Lighthouse
-    does not check it, so it reports at low severity and never as a Lighthouse failure.
-    """
+    """Return Lighthouse format failures and separate llmstxt.org heuristics."""
     lighthouse = []
     if not re.search(r"^\s*#\s+.+", text, re.M):
         lighthouse.append("no H1 header (Lighthouse check)")
@@ -308,12 +340,20 @@ def check_llms(origin, name, timeout, findings):
         findings.append(finding("llms-unreachable", "low", url, got["error"]))
         return data
     text = got["text"]
-    ok = got["http_status"] and 200 <= got["http_status"] < 300
-    is_html = text.lstrip()[:1] == "<" or "html" in got["content_type"]
-    if not ok or is_html:
-        # A 2xx with an HTML body is a server answering unknown paths with the homepage.
-        why = f"HTTP {got['http_status']}" + (" but the body is HTML (soft 404)" if ok and is_html else "")
-        findings.append(finding("llms-absent", "low", url, why))
+    status = got["http_status"]
+    if status == 404:
+        return data
+    if status == 429 or status >= 500:
+        data["status"] = "unreachable"
+        findings.append(finding("llms-unreachable", "medium", url, f"HTTP {status} (Lighthouse check)"))
+        return data
+    if not 200 <= status < 300:
+        findings.append(finding("llms-absent", "low", url, f"HTTP {status}"))
+        return data
+    if not text.strip() or "html" in got["content_type"] or text.lstrip().startswith("<"):
+        data["status"] = "invalid"
+        why = "empty body" if not text.strip() else "HTML response"
+        findings.append(finding("llms-format", "medium", url, f"{why} (Lighthouse check)"))
         return data
 
     data["status"] = "present"
@@ -344,6 +384,9 @@ class PageParser(HTMLParser):
         self.canonical = None
         self.lang = None
         self.jsonld = []
+        self.inline_schema = False
+        self.robots = []
+        self.nosnippet = False
         self.text_chars = 0
         self._stack = []
         self._title = None
@@ -352,9 +395,17 @@ class PageParser(HTMLParser):
     def handle_starttag(self, tag, attrs):
         tag = tag.lower()
         a = {k.lower(): (v or "") for k, v in attrs}
+        if ("itemscope" in a or "itemprop" in a or "typeof" in a or "schema.org" in a.get("vocab", "")
+                or a.get("property", "").startswith(("schema:", "https://schema.org/", "http://schema.org/"))):
+            self.inline_schema = True
+        if "data-nosnippet" in a:
+            self.nosnippet = True
+        name = a.get("name", "").strip().lower()
+        if tag == "meta" and (name == "robots" or name in CRAWLERS_BY_NAME or name.split("-")[0].endswith("bot")):
+            self.robots.append((f"meta {name}", a.get("content", "")))
         if tag == "html" and self.lang is None:
             self.lang = a.get("lang") or ""
-        elif tag == "meta" and (a.get("name") or "").lower() == "description":
+        elif tag == "meta" and name == "description":
             self.meta_description = a.get("content", "")
         elif tag == "link" and "canonical" in (a.get("rel") or "").lower().split():
             self.canonical = a.get("href", "")
@@ -396,18 +447,28 @@ def flatten_jsonld(node):
         for item in node:
             yield from flatten_jsonld(item)
     elif isinstance(node, dict):
-        if "@type" in node:
+        if "@type" in node or "@id" in node:
             yield node
         if "@graph" in node:
             yield from flatten_jsonld(node["@graph"])
 
 
+def as_list(value):
+    return value if isinstance(value, list) else [value]
+
+
 def types_of(node):
     t = node.get("@type")
-    return [t] if isinstance(t, str) else [x for x in (t or []) if isinstance(x, str)]
+    return [x for x in as_list(t) if isinstance(x, str)]
 
 
-def check_schema_fields(node, url, findings):
+def check_schema_fields(node, url, findings, by_id):
+    def resolve(value):
+        if not isinstance(value, dict):
+            return {}
+        ref = value.get("@id")
+        return {**by_id[ref], **value} if isinstance(ref, str) and ref in by_id else value
+
     for t in types_of(node):
         canon = SCHEMA_ALIASES.get(t, t)
         if canon not in SCHEMA_FIELDS:
@@ -420,24 +481,33 @@ def check_schema_fields(node, url, findings):
             if not node.get(field):
                 findings.append(finding("schema-field-missing", "low", url, f"{t} without `{field}`"))
         if canon == "FAQPage":
-            items = node.get("mainEntity") or []
-            items = items if isinstance(items, list) else [items]
-            for i, q in enumerate(items):
-                answer = q.get("acceptedAnswer") if isinstance(q, dict) else None
-                if not isinstance(q, dict) or not q.get("name") or not (isinstance(answer, dict) and answer.get("text")):
+            for i, item in enumerate(as_list(node.get("mainEntity") or [])):
+                question = resolve(item)
+                answers = as_list(question.get("acceptedAnswer"))
+                if not question.get("name") or not any(resolve(a).get("text") for a in answers):
                     findings.append(finding("schema-faq-item-incomplete", "medium", url,
                                             f"mainEntity[{i}] lacks name or acceptedAnswer.text"))
+
+
+def check_directives(source, content, url, findings):
+    for directive in re.findall(r"(?<![\w-])(?:noindex|nosnippet|max-snippet\s*:\s*0)(?![\w-])", content.lower()):
+        severity = "high" if directive == "noindex" else "medium"
+        findings.append(finding("robots-" + directive.split(":")[0].strip(), severity, url, f"{source}: {content}"))
 
 
 def check_page(url, timeout, findings):
     got = fetch(url, timeout)
     data = {"url": url, "final_url": got["final_url"], "http_status": got["http_status"], "title": None,
-            "meta_description": None, "canonical": None, "lang": None, "text_chars": 0, "jsonld": []}
+            "meta_description": None, "canonical": None, "lang": None, "text_chars": 0, "jsonld": [],
+            "content_type": got["content_type"], "has_schema": None, "crawlers": {}}
     if got["error"]:
         findings.append(finding("unreachable", "high", url, got["error"]))
         return data
     if not 200 <= got["http_status"] < 300:
         findings.append(finding("unreachable", "high", url, f"HTTP {got['http_status']}"))
+        return data
+    if data["content_type"].partition(";")[0].strip().lower() not in ("text/html", "application/xhtml+xml"):
+        findings.append(finding("non-html", "low", url, f"Content-Type: {data['content_type'] or 'unknown'}"))
         return data
     if not got["final_url"].startswith("https://"):
         findings.append(finding("not-https", "high", url, f"served at {got['final_url']}"))
@@ -446,7 +516,14 @@ def check_page(url, timeout, findings):
     p.feed(got["text"])
     p.close()
     data.update(title=p.title, meta_description=p.meta_description, canonical=p.canonical, lang=p.lang,
-                text_chars=p.text_chars)
+                text_chars=p.text_chars, has_schema=bool(p.jsonld) or p.inline_schema)
+
+    for header in got.get("robots_tags", []):
+        check_directives("X-Robots-Tag", header, url, findings)
+    for source, content in p.robots:
+        check_directives(source, content, url, findings)
+    if p.nosnippet:
+        findings.append(finding("data-nosnippet", "low", url, "data-nosnippet limits snippet extraction"))
 
     if not p.title:
         findings.append(finding("title-missing", "medium", url, "no <title> text"))
@@ -460,28 +537,31 @@ def check_page(url, timeout, findings):
         findings.append(finding("thin-body-without-js", "high", url,
                                 f"{p.text_chars} visible body chars without JS execution (heuristic, threshold {MIN_BODY_TEXT})"))
 
-    types_seen = []
+    nodes, by_id = [], {}
     for i, block in enumerate(p.jsonld):
         entry = {"index": i, "ok": False, "types": [], "error": None}
         try:
-            parsed = json.loads(block)
-        except json.JSONDecodeError as e:
+            entities = list(flatten_jsonld(json.loads(block)))
+        except (ValueError, RecursionError) as e:
             entry["error"] = str(e)
             snippet = re.sub(r"\s+", " ", block.strip())[:120] or "(empty block)"
             findings.append(finding("schema-parse-error", "high", url, f"block {i}: {e}; starts `{snippet}`"))
             data["jsonld"].append(entry)
             continue
         entry["ok"] = True
-        for node in flatten_jsonld(parsed):
+        for node in entities:
             entry["types"].extend(types_of(node))
-            check_schema_fields(node, url, findings)
-        types_seen.extend(entry["types"])
+            if isinstance(node.get("@id"), str):
+                by_id.setdefault(node["@id"], {}).update(node)
+        nodes.extend(entities)
         data["jsonld"].append(entry)
-    if not p.jsonld:
-        findings.append(finding("schema-missing", "high", url, "no <script type=application/ld+json> blocks"))
-    elif not any(SCHEMA_ALIASES.get(t, t) == "Organization" for t in types_seen):
+
+    for node in nodes:
+        check_schema_fields(node, url, findings, by_id)
+    types_seen = {t for entry in data["jsonld"] for t in entry["types"]}
+    if p.jsonld and not any(SCHEMA_ALIASES.get(t, t) == "Organization" for t in types_seen):
         findings.append(finding("schema-no-organization", "low", url,
-                                f"JSON-LD types present: {', '.join(sorted(set(types_seen))) or 'none'}"))
+                                f"JSON-LD types present: {', '.join(sorted(types_seen)) or 'none'}"))
     return data
 
 
@@ -494,13 +574,27 @@ def finding(check, severity, url, evidence):
 def probe(target, extra_urls=(), timeout=10):
     origin, first_page = normalize_target(target)
     findings = []
-    pages = [first_page] + [normalize_target(u)[1] for u in extra_urls]
+    urls = [first_page] + [normalize_target(u)[1] for u in extra_urls]
+    pages = [check_page(u, timeout, findings) for u in urls]
+    sites = {}
+    for page in pages:
+        site, _ = normalize_target(page["final_url"])
+        sites.setdefault(site, []).append(page)
+
+    for site, sample in sites.items():
+        robots = check_robots(site, timeout, findings, sample)
+        if sample[0] is pages[0]:
+            primary_robots = robots
+        markup = [pg["has_schema"] for pg in sample if pg["has_schema"] is not None]
+        if markup and not any(markup):
+            findings.append(finding("schema-missing", "low", site, "no JSON-LD, Microdata or RDFa on sampled HTML pages"))
+
     result = {
         "target": origin,
         "timeout": timeout,
-        "robots": check_robots(origin, timeout, findings),
+        "robots": primary_robots,
         "llms": {name: check_llms(origin, name, timeout, findings) for name in ("llms.txt", "llms-full.txt")},
-        "pages": [check_page(u, timeout, findings) for u in pages],
+        "pages": pages,
     }
     findings.sort(key=lambda f: (SEVERITY_RANK[f["severity"]], f["url"], f["check"]))
     result["findings"] = findings
@@ -518,11 +612,6 @@ def render_text(result, findings):
     r = result["robots"]
     out.append(f"  robots.txt: {r['status']} (HTTP {r['http_status']})   sitemaps: {len(r['sitemaps'])}"
                f"   content-signals: {len(r['content_signals'])}")
-    if r["crawlers"]:
-        for token, st in r["crawlers"].items():
-            via = "not mentioned" if st["status"] == "unmentioned" else f"via {st['via']}"
-            rule = f"  {st['rule']}" if st["rule"] else ""
-            out.append(f"    {token:<20} {st['status']:<12} {via}{rule}")
     for name, d in result["llms"].items():
         extra = f", {d['size']} B, heading: {d['first_heading'] or 'none'}, links: {d['link_count']}" if d["status"] == "present" else ""
         out.append(f"  /{name}: {d['status']} (HTTP {d['http_status']}){extra}")
@@ -530,6 +619,14 @@ def render_text(result, findings):
         types = sorted({t for b in pg["jsonld"] for t in b["types"]})
         bad = sum(1 for b in pg["jsonld"] if not b["ok"])
         out.append(f"  page {pg['url']} (HTTP {pg['http_status']})")
+        if pg["url"] != pg["final_url"]:
+            out.append(f"    final URL: {pg['final_url']}")
+        blocked = {t: st for t, st in pg["crawlers"].items() if st["status"] == "disallowed"}
+        out.append(f"    crawlers: {len(pg['crawlers']) - len(blocked)} of {len(pg['crawlers'])} may read it (--json lists all)")
+        for token, st in blocked.items():
+            out.append(f"      {token:<20} blocked via {st['via']}  {st['rule']}")
+        if pg["has_schema"] is None:
+            continue
         out.append(f"    title: {pg['title']!r}   lang: {pg['lang']!r}   canonical: {pg['canonical']!r}")
         out.append(f"    meta description: {pg['meta_description']!r}")
         out.append(f"    body text: {pg['text_chars']} chars   JSON-LD blocks: {len(pg['jsonld'])}"
@@ -546,7 +643,7 @@ def render_text(result, findings):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Deterministic GEO probe: robots.txt, llms.txt, JSON-LD and head tags.")
-    ap.add_argument("target", help="domain or URL; its origin is used for robots.txt and llms.txt")
+    ap.add_argument("target", help="domain or URL; its origin is used for llms.txt, final page origins for robots.txt")
     ap.add_argument("urls", nargs="*", help="additional page URLs to probe")
     ap.add_argument("--json", action="store_true", help="machine-readable output for phase two")
     ap.add_argument("--timeout", type=int, default=10, help="per-request timeout in seconds (default 10)")

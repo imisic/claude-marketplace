@@ -15,7 +15,7 @@ Once it is listed, you can also add it from Anthropic's plugin directory: **Cust
 
 Then the commands are `/dev-workflow-forge:a-review-optimizer`, `/dev-workflow-forge:a-rules-optimizer` and `/dev-workflow-forge:a-self-learner`.
 
-Needs Python 3 and bash for the bundled scripts, and Node with npm only for the optional rule-glob verifier. Output is files in your project: a review skill, `.claude/rules/` files, or proposed changes for your approval.
+Needs Python 3 and bash for the bundled scripts, Node with npm only for the optional rule-glob verifier, and Claude Code's dynamic workflows to run the review agents in parallel. Without workflows, as in Codex, a review goes through the same steps one after another. Output is files in your project: a review skill, `.claude/rules/` files, or proposed changes for your approval.
 
 The longer write-up lives on the storefront: [ivanmisic.net/toolshed/plugins/dev-workflow-forge](https://ivanmisic.net/toolshed/plugins/dev-workflow-forge).
 
@@ -43,6 +43,12 @@ All three rewrite files you have to live with afterwards, so all three are yours
 
 `a-rules-optimizer` includes a glob verifier that uses a pinned local `minimatch` dependency. After installing or updating this plugin, run `npm ci --prefix <plugin folder>/skills/a-rules-optimizer/scripts` once before using the verifier. The plugin folder is `~/.claude/plugins/cache/imisic/dev-workflow-forge/<version>` for a Claude Code install, or `plugins/dev-workflow-forge` in a clone of this repo. It installs beside the skill, not globally.
 
+## What runs on your machine
+
+A review starts several agents, which costs more than a single pass. To check a Critical or High finding, an agent may copy your repository to a temporary folder, write a small test there and run it. It is told never to touch network services, databases, mail or payments. If running your code at all is a problem, say so in the project skill's shared context, which that agent reads first.
+
+One hook runs after a context compaction. It prints the note of an unfinished run from this plugin and does nothing otherwise.
+
 ## What this assumes about your stack
 
 The method works across languages and frameworks. The review areas the generators work from are general (injection, authorization, resource cleanup, error handling), the review engine in `a-review-core` has nothing language-specific in it, and the generators read the codebase actually in front of them rather than pattern-matching a framework they already know.
@@ -63,7 +69,7 @@ The generators produce the tooling; the everyday `fix`, `commit`, and `ship` com
 
 ## Privacy
 
-Everything runs on your machine, inside the repository you point it at. The generators read your code and write skills and rule files into your project; the review loop appends findings to `.claude/reviews/` in that same repository. The plugin itself collects nothing and sends nothing anywhere, and there is no telemetry. Your conversation with Claude is processed by Anthropic under its usual terms; that is separate from the plugin. Retention: the plugin's author never receives any of it, and the only thing kept is what the plugin writes in your own project, which you can delete at any time.
+Everything runs on your machine, inside the repository you point it at. The generators read your code and write skills and rule files into your project; the review loop appends findings to `.claude/reviews/` in that same repository. The plugin itself collects nothing and sends nothing anywhere, and there is no telemetry. Your conversation with Claude is processed by Anthropic under its usual terms; that is separate from the plugin. Retention: the plugin's author never receives any of it, and what is kept is what the plugin writes in your own project, plus the short run notes in `~/.local/state/claude-skill-runs/`. You can delete both at any time.
 
 ## Support
 

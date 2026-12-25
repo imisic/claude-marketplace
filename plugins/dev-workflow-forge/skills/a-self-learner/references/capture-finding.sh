@@ -24,7 +24,11 @@
 #       [--check-id SUB-01] \
 #       [--evidence "read backup_engine.py:140-145, no timeout kwarg"] \
 #       [--dismissed "framework invokes it, see context.md"] \
-#       [--new-slug]   # category deliberately new, skip the vocabulary warning
+#       [--new-slug] \                       category deliberately new, skip the vocabulary warning
+#       [--vocabulary-skill myapp-review]    check against that skill's slugs; a slug it lacks is
+#                                            always recorded, and failing to record it fails the call
+#
+# Projects call this through a two-line wrapper at .claude/scripts/capture-finding.sh.
 #
 # RESOLUTION MODE (--action), a later statement about an earlier finding:
 #   bash capture-finding.sh \
@@ -40,9 +44,9 @@
 #
 # --resolves takes the finding_id printed by the capture that recorded the
 # finding. Pass it whenever you have it: without it, a-self-learner falls back
-# to pairing on (category, file), which mispairs whenever one file holds two
-# findings of the same category. The helper prints the finding_id of every row
-# it writes to stdout for exactly this reason.
+# to pairing on (category, file), which was ~52% accurate on the one project
+# that tried it. The helper prints the finding_id of every row it writes to
+# stdout for exactly this reason.
 #
 # The helper creates .claude/reviews/ if missing, computes category_hash,
 # assigns a finding_id, and appends one JSON line. No other side effects.
@@ -54,7 +58,7 @@ PROJECT=""; SKILL=""; RUN_ID=""; DIMENSION=""; SEVERITY=""
 CATEGORY=""; FILE=""; LINE="0"; MESSAGE=""
 FIX=""; AGENT=""; CHECK_ID=""; WHITELISTED="false"; EVIDENCE=""
 ACTION=""; RESOLVES=""; FIX_COMMIT=""; COVERED_BY=""; NOTE=""; NEW_SLUG="false"
-DISPOSITION=""; DISMISS_REASON=""
+DISPOSITION=""; DISMISS_REASON=""; VOCABULARY_SKILL=""
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -78,6 +82,7 @@ while [ $# -gt 0 ]; do
         # Deprecated spelling of --dismissed, kept so v1 callers keep working.
         --whitelisted) WHITELISTED="true"; DISPOSITION="dismissed"; shift ;;
         --new-slug)    NEW_SLUG="true"; shift ;;
+        --vocabulary-skill) VOCABULARY_SKILL="$2"; shift 2 ;;
         --action)      ACTION="$2"; shift 2 ;;
         --resolves)    RESOLVES="$2"; shift 2 ;;
         --fix-commit)  FIX_COMMIT="$2"; shift 2 ;;
@@ -119,38 +124,48 @@ REVIEWS_DIR=".claude/reviews"
 LOG="$REVIEWS_DIR/review-issues.jsonl"
 mkdir -p "$REVIEWS_DIR"
 
-# Slug vocabulary check.
-#
-# Clustering is by slug alone, so a-self-learner only ever sees a pattern recur if
-# the next run reaches for the SAME string. That makes the vocabulary file
-# load-bearing, and it drifts silently: a review run that coins new slugs and never
-# writes them back means each of those patterns gets re-coined differently next
-# time and counted as new forever.
-#
-# This never blocks. A genuinely new pattern needs a new slug, and refusing it
-# mid-review would cost the finding. It warns, suggests near-matches (drift is what
-# this is really for: 'cross-feature-imports' vs 'cross-feature-import'), and records
-# the slug so it cannot be lost. Pass --new-slug when the new slug is deliberate.
-#
-# No vocabulary file means no check, so a project without one is unaffected.
-VOCAB=".claude/skills/${SKILL}/references/capture-slugs.md"
-if [ -f "$VOCAB" ] && [ "$NEW_SLUG" = "false" ]; then
-    python3 - "$VOCAB" "$CATEGORY" "$REVIEWS_DIR/unknown-slugs.txt" "$SKILL" <<'PY' || true
+# A "FIXED:" message without --action writes one more finding, and the pattern then looks worse for being fixed.
+if [ -z "$ACTION" ] && [[ "$MESSAGE" =~ ^[[:space:]]*FIXED: ]]; then
+    echo "capture-finding.sh: message starts with 'FIXED:' but no --action was given; this writes a FINDING row" >&2
+    echo "  a fix is: --action fixed --resolves <finding_id> (the id the review capture printed)" >&2
+fi
+
+# Slug vocabulary check. Patterns are counted by slug alone, so a slug spelled two ways is two patterns that may
+# both stay under the bar. A new slug never blocks a finding: it warns, suggests near matches and records the slug.
+# No vocabulary file means no check, except for --vocabulary-skill, whose caller retries a failed call.
+if [ -n "$VOCABULARY_SKILL" ] && [[ ! "$VOCABULARY_SKILL" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]; then
+    echo "capture-finding.sh: invalid --vocabulary-skill" >&2; exit 2
+fi
+VOCAB=".claude/skills/${VOCABULARY_SKILL:-$SKILL}/references/capture-slugs.md"
+if [ -n "$VOCABULARY_SKILL" ] && [ ! -f "$VOCAB" ]; then
+    echo "capture-finding.sh: missing vocabulary $VOCAB" >&2; exit 2
+fi
+# A fix skill has no table of its own; its rows belong with the findings they close.
+if [ ! -f "$VOCAB" ] && [[ "$SKILL" == *-fix ]]; then
+    VOCAB=".claude/skills/${SKILL%-fix}-review/references/capture-slugs.md"
+fi
+if [ -f "$VOCAB" ]; then
+    python3 - "$VOCAB" "$CATEGORY" "$REVIEWS_DIR/unknown-slugs.txt" "$SKILL" "$CHECK_ID" "$NEW_SLUG" "$VOCABULARY_SKILL" <<'PY' || { [ -z "$VOCABULARY_SKILL" ] || { echo "capture-finding.sh: vocabulary check failed for $VOCAB" >&2; exit 1; }; }
 import difflib, re, sys, pathlib
-vocab, category, sidecar, skill = sys.argv[1:]
-# Read the slug from ANY column of a table row, not just the first. Vocabulary
-# tables come in both column orders (| Slug | Pattern | and | Pattern | Slug |),
-# and a first-column-only regex silently returns zero slugs on the second, which
-# makes the vocabulary file read as present while checking nothing.
-known = [s for line in pathlib.Path(vocab).read_text().splitlines() if line.lstrip().startswith('|')
-         for s in re.findall(r'`([a-z0-9][a-z0-9-]{2,})`', line)]
-if known and category not in known:
-    near = difflib.get_close_matches(category, known, n=3, cutoff=0.6)
-    print(f"capture-finding.sh: '{category}' is not in {vocab}", file=sys.stderr)
-    if near:
-        print(f"  did you mean: {', '.join(near)}", file=sys.stderr)
-        print("  a near-miss is slug drift, and it splits one pattern into two clusters.", file=sys.stderr)
-    print(f"  if it is genuinely new, add a row to {vocab} and re-run with --new-slug.", file=sys.stderr)
+vocab, category, sidecar, skill, check_id, new_slug, borrowed = sys.argv[1:]
+say = lambda text: print(text, file=sys.stderr)
+rows = [line for line in pathlib.Path(vocab).read_text().splitlines() if line.lstrip().startswith("|")]
+slugs = lambda text: re.findall(r"`([a-z0-9][a-z0-9-]{2,})`", text)
+# Any column can hold the slug: both | Slug | Pattern | and | Pattern | Slug | tables exist.
+known = [s for row in rows for s in slugs(row)]
+if check_id:
+    # A hit of a preflight check goes under the slug that check is listed with.
+    cells = [row.split("|") for row in rows]
+    backed = [s for c in cells if len(c) > 2 and any(re.search(rf"\b{re.escape(check_id)}\b", x) for x in c[2:]) for s in slugs(c[1])]
+    if backed and category not in backed:
+        say(f"capture-finding.sh: --check-id {check_id} is backed by {', '.join(dict.fromkeys(backed))} in {vocab}, not by '{category}'")
+if known and category not in known and (new_slug == "false" or borrowed):
+    if new_slug == "false":
+        near = difflib.get_close_matches(category, known, n=3, cutoff=0.6)
+        say(f"capture-finding.sh: '{category}' is not in {vocab}")
+        if near:
+            say(f"  did you mean: {', '.join(near)}")
+        say(f"  the row was written. If the slug is new, add it to {vocab} for the next call; do not capture this finding again.")
     with open(sidecar, "a") as fh:
         fh.write(f"{category}\t{skill}\n")
 PY

@@ -70,7 +70,7 @@ def canonical_hash(category: str) -> str:
 def is_resolution_v1(row: dict) -> bool:
     """Did v1 mean this row as an outcome rather than a finding?
 
-    Two independent conventions, both checked because a fleet-wide migration
+    Two independent conventions, both checked because a cross-project migration
     meets both: the message prefix and the skill name
     (any *-fix skill appending to the same log).
     """
@@ -139,10 +139,14 @@ def migrate(rows: list[dict]) -> tuple[list[dict], Counter]:
             new["action"] = "fixed"
             new["message"] = strip_fixed_prefix(row.get("message", ""))
             key = (row.get("category_hash"), row.get("file"))
-            candidates = findings_by_key.get(key, [])
-            # Link only when exactly one finding shares the key. Two findings of
-            # the same category in the same file are genuinely ambiguous: the
-            # fix row records neither line nor id, so any pick is a coin flip.
+            # Only a finding dated on or before the fix can be the one it fixed.
+            # A missing date leaves the order unknown, so it is not a candidate.
+            fixed_on = str(row.get("date") or "")
+            candidates = [f for f in findings_by_key.get(key, [])
+                          if f.get("date") and str(f["date"]) <= fixed_on]
+            # Link only when exactly one is left. Two findings of the same
+            # category in the same file are genuinely ambiguous: the fix row
+            # records neither line nor id, so any pick is a coin flip.
             if len(candidates) == 1:
                 new["resolves"] = candidates[0].get("finding_id")
                 stats["resolution_linked"] += 1

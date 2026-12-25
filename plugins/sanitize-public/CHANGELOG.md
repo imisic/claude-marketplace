@@ -1,5 +1,15 @@
 # sanitize-public changelog
 
+## 1.3.0
+
+The scanner is rewritten. In our own test of 45 planted leaks and 16 harmless lines it finds 42 and raises no false alarms; 1.2.2 found 6 and raised 7. It now reads inside archives and Office files, flags photos that store a location and risky file names such as `.env`, scans Git history itself (`--history REF`), and reads text in pictures with `--ocr`. Secrets are never printed whole.
+
+The gate checks the files a push would really send, including those marked `export-ignore`. Betterleaks 2.0.3 in Docker replaces Gitleaks, so a local `gitleaks` binary is no longer used. `--codex` adds an optional second reader, which sends the files to OpenAI.
+
+Two changes can affect a script or CI job: a scan with no private list now exits 3 instead of passing (`--allow-no-private` for the scanner, `--no-private` for the gate), and `--require-private` is now the default.
+
+The skill text is about a third of its old length.
+
 ## 1.2.2
 
 The skill now calls its scanner through `${CLAUDE_SKILL_DIR}`, so it runs from your project directory. The history section of `references/patterns.md` points at `publish_gate.sh` instead of a per-term `git log -S` loop, matching the skill itself. The README and storefront open with installation and requirements and separate the file scan from the history scan.

@@ -1,5 +1,5 @@
 interface:
   display_name: "Commit"
-  short_description: "Pre-flight checks, then a conventional commit"
+  short_description: "Check, then commit only your own changes"
 policy:
   allow_implicit_invocation: false

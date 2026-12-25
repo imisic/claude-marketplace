@@ -1,5 +1,5 @@
 interface:
   display_name: "Fix"
-  short_description: "Fix a bug or apply review findings"
+  short_description: "Fix a bug or check and fix review findings"
 policy:
   allow_implicit_invocation: false

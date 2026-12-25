@@ -1,138 +1,59 @@
 ---
 name: fix
-description: Diagnose and fix a bug, or apply fixes from a review report in severity order.
+description: Diagnose and fix a bug, or check review findings against the code and fix the real ones.
 disable-model-invocation: true
 ---
 
-# Debug and Fix
-
-Fix bugs and review findings while staying inside the project's own patterns. This skill has no built-in bug catalog for any specific stack; it teaches a method, not a list of known errors, because that list is different for every codebase.
-
-## Input
+# Fix
 
 $ARGUMENTS
 
-## Mode Detection
+A review report (severity markers, or a table of files and lines) means **A review report** below. Anything else is **One bug**. The project's own instructions say where things are and which rules bind. Where they differ from this page, the project wins.
 
-- If arguments contain severity markers (Critical, High, Medium, Low) or a file:line table: **Batch Mode**
-- Otherwise: **Single Bug Mode**
+## Before you change anything
 
----
+- Run `git status --short` and `git diff --cached --name-only`. Changes you didn't make belong to someone else, unless the user gave you exactly those to repair. Don't edit, stage, stash, reset or reformat them. No "checkpoint" with `git stash` or `git add -A`.
+- **See the fault first.** Find one command, request or click path that shows the reported symptom, and run it again after the fix. If you can't show it, say so and say what would. Don't patch a guess.
+- A check must not write more than it tests. Read what a flag does before running it on real data. A "batch size" is often not a limit.
 
-## Single Bug Mode
+## One bug
 
-### Step 1: Triage
+Follow the data from where it enters to where it goes wrong, reading each step. Name the cause in one sentence before editing. Fix it there, not where it shows. Then search for the same mistake nearby, usually a caller that skipped the way its neighbours do it. Reuse what they use.
 
-Understand the symptom before touching code:
-- What should happen versus what actually happens?
-- When and where does it occur (which input, which environment, which trigger)?
-- Ask clarifying questions if the description is ambiguous. Don't guess at reproduction steps.
+If the code is right and the report is wrong, "nothing to change" is a good result.
 
-### Step 2: Trace the Request Through the Architecture
+## A review report
 
-Every stack has some version of this chain; adapt the names to what the project actually uses:
+Read all of it, then check each finding against the code as it is now. Reviewers are wrong regularly, and a fix for correct code breaks it.
 
-```
-Entry point (route, CLI command, event handler, queue consumer)
-    |
-Dispatch (router, framework middleware, controller)
-    |
-Business logic (service, use case, domain layer)
-    |
-Data access (model, repository, query layer)
-    |
-Presentation (view, template, serializer, response)
-```
+| The finding | What to do |
+|-|-|
+| The report calls it a safe automatic fix | Apply |
+| Confirmed, and the code should already work that way (its own description, a test, the way its neighbours do it, or a decision says so) | Apply, whatever the severity and also when it is about money |
+| Confirmed, but the fix is a choice: more than one sensible answer, a changed rule or promise, who may do what, existing data, the database structure, an interface others use | Get a yes before that edit |
+| Not settled, plausible, unverified | Prove it first. Without proof it stays open |
+| Left on purpose, or refuted | Leave alone |
+| The report records the user's decision beside it | Do what was decided, don't ask again |
 
-Read the relevant files along this path, starting from the entry point and following the call chain. If the project has a CLAUDE.md, a rules directory, or an architecture doc, read it first: that's where the actual layer names and boundaries are defined for this specific codebase.
+A question that blocks one edit doesn't block the rest: go on with the others and ask when only those are left. Critical ones first and one at a time. The same mistake in several places can go together. Medium when the change stays small. Low only in files you are changing anyway. Check after each cause, not once at the end.
 
-### Step 3: Diagnose
+## Proof
 
-Identify the root cause, not just the symptom. Check neighboring code for the same pattern; a bug caused by a missing cast, a missing null check, or a missing escape often exists in more than one place.
+- Run the check that showed the fault, then the project's checks for what you touched. Give the command and its result. What you didn't run isn't done.
+- A regression test is worth it when shared logic could silently lose data or money, open access or break an interface. It has to fail without the fix. The project's own rule on tests comes first.
+- Never make a check pass by weakening it.
+- The same fix failing twice means the idea is wrong. Try another. After that, stop and report what you know.
 
-### Step 4: Fix
+## Report
 
-Apply the fix following the project's own conventions, not a generic default:
-- Match the error-handling style already in use (exceptions, result objects, error codes) rather than introducing a new one.
-- Match the existing naming, layering, and helper usage. If the project has a validation helper, a response helper, or an escaping helper, use it instead of inlining the logic again.
-- If the fix touches a boundary (user input, external API response, file path from a request), re-check it against the project's security rules, not just the immediate bug.
-
-### Step 5: Verify
-
-Sanity-check the changed code:
-- Types are correct (respect the language's type system, strict mode, or type hints if the project uses them).
-- The fix follows the same pattern used elsewhere in the file/module.
-- No new issue was introduced (an off-by-one in the fix, a newly-unhandled edge case, a broken caller).
-
-### After Fixing
-
-1. Explain the root cause in plain terms.
-2. Explain what changed and why.
-3. Note if the same pattern might exist elsewhere and should be checked.
-
----
-
-## Batch Mode
-
-For processing review reports, architecture analyses, or tech-debt reports.
-
-### Step 1: Parse the Report
-
-Extract every issue. For each, capture:
-- File path and line number
-- Severity (Critical / High / Medium / Low)
-- Description of what's wrong
-- Suggested fix, if the report provides one
-
-### Step 2: Read Affected Files First
-
-Read ALL affected files before changing anything. Understand context before acting; a fix applied file-by-file without seeing the whole picture tends to miss cross-file duplication of the same bug.
-
-### Step 3: Fix in Priority Order
-
-**Critical**: fix one at a time. Show the diff before applying. Verify after each fix.
-
-**High**: batch similar fixes together (e.g. all missing null checks, all missing escapes).
-
-**Medium**: fix if the change is straightforward and low-risk.
-
-**Low**: fix only if the file is already open for a higher-priority issue in the same pass.
-
-### Step 4: Report Results
-
-For each issue in the report, output one line:
+One line for every finding you were given, none dropped:
 
 ```
-Fixed:      [file:line] - [what was done]
-Skipped:    [file:line] - [why]
-Need input: [file:line] - [the question]
+Fixed:          file:line, what changed, check and result
+Already fixed:  file:line, by which commit
+Wrong:          file:line, why the code is right
+Open:           file:line, what would settle it
+Your decision:  the question, your recommendation, what each choice costs
 ```
 
-### Gating Rules
-
-- **BLOCK** on anything the report marks "requires confirmation." Show the proposed change and ask first.
-- **BLOCK** on every Critical fix. Always show the diff before applying.
-- **SKIP** if the fix instructions are unclear. Ask rather than guess.
-- Group related fixes so the diff reads as one coherent change, not a scatter of unrelated edits.
-- After a batch, run a sanity check on every changed file (the project's linter, type check or a syntax check) before reporting it fixed.
-- If the review report already records the user's answer beside a finding, apply that answer. Do not ask the same question again.
-
----
-
-## Fix Checklist (Both Modes)
-
-- Root cause identified, not just the symptom patched
-- The fix actually addresses that root cause
-- No new security issue introduced
-- Types/casts correct for the language and its strictness settings
-- The project's own patterns followed (not a generic textbook pattern)
-- No database or network queries added inside a loop (batch or preload instead)
-- No duplicated logic; check whether the same fix already exists as a helper elsewhere
-
-## Workflow Chain
-
-After fixing, suggest running the project's review skill on the changed files to verify the fixes, then `/commit`.
-
-## Closing questions
-
-Before you present the report, turn every `Need input:` line into a short set of choices for the user: each option with what it costs, and your recommendation first. A finding with one right answer is not a question; fix it and say so in a line. If nothing is left open, say "no open items" in one line rather than staying silent.
+For a bug: the cause, what changed, the check, and where else it may sit. Ask everything still open in one round, as short choices with your recommendation first. If nothing is open, say so. If the project records what happened to review findings, record it the way the project says.

@@ -4,7 +4,7 @@ tagline: Build review skills and project rules for your codebase, then use revie
 kind: plugins
 repo_url: https://github.com/imisic/claude-marketplace
 install_cmd: /plugin install dev-workflow-forge@imisic
-tags: developers, claude-code, workflow
+tags: workflow-automation, claude-code, developers
 ---
 
 Review instructions copied from another project can miss your architecture and conventions, and a rules file copied from another project describes that project's folder structure, not yours.
@@ -21,6 +21,8 @@ This bundle reads your codebase and writes code-review instructions and coding r
 You start the generators yourself. They write files in your project: a review skill, coding-rule files, and, after your approval, the self-learner's proposed changes.
 
 Whole-tree reviews also read everything changed since the last review, line by line. This helps them catch new bugs that the existing checklists may miss.
+
+Serious findings are also tried out: where it is safe, an agent copies the repository to a temporary folder and runs a small test there. Long runs keep their instructions when the conversation gets compacted.
 
 At the deeper review levels, every serious finding triggers a search for the same root cause elsewhere in the code, and a final pass lists the entry points nobody read, so an empty report can't hide unreviewed code.
 

@@ -1,8 +1,6 @@
 # unslop
 
-unslop helps writers, developers and web designers revise output that reads as generic AI work. It checks prose, source code and web design for the specific patterns that make something look machine-made, then guides changes that fit your voice, your project's conventions or your brand. Each of the three skills has a scanner you can run, which prints the file, line and a suggested fix for every match, and a review pass for what a scanner can't see, such as rhythm and layout. Mark a deliberate choice with `unslop-ignore` and the scanner leaves it alone.
-
-Once it is listed, you can also add it from Anthropic's plugin directory: **Customize > Plugins** in claude.ai, or `/plugin` in Claude Code.
+unslop helps writers, developers and web designers revise output that reads as generic AI work. It has three short skills: one for prose, one for web design, and one that checks whether a change weakened the tests. Each has a script that prints the file, line and a suggested fix for every match. Mark a deliberate choice with `unslop-ignore` and the script leaves it alone.
 
 ## Install
 
@@ -17,58 +15,50 @@ Needs Python 3 for the scanners. Output is findings in the terminal (file, line,
 
 The longer write-up lives on the storefront: [ivanmisic.net/toolshed/plugins/unslop](https://ivanmisic.net/toolshed/plugins/unslop).
 
-The tools flag repeated patterns in AI-generated writing, code and design. You choose changes that fit your own voice and project. The scanners check configured patterns; a manual review covers meaning, structure and layout.
-
 ## The three skills
 
-| Skill | Surface | Scanner |
+| Skill | Surface | Script |
 |---|---|---|
-| `a-unslop-text` | Prose: docs, READMEs, posts, commit bodies, emails | `unslop_text_scan.py` |
-| `a-unslop-code` | Source code, any language | `unslop_code_scan.py` |
-| `a-unslop-ui` | Web UI: HTML/CSS/JS/JSX/Vue/Svelte/Astro | `devibe_scan.py` |
-
-Each scanner reports findings with file, line, and fix, plus a severity-weighted score, and exits non-zero on high-severity findings so a CI job can stop when it fails.
+| `a-unslop-text` | Prose: docs, READMEs, posts, emails | `unslop_text_scan.py` |
+| `a-unslop-ui` | Web pages: HTML, CSS, JS, JSX, Vue, Svelte, Astro, PHP, Twig | `devibe_scan.py` |
+| `a-unslop-code` | Test changes in a git diff | `unslop_code_scan.py` |
 
 ## a-unslop-text
 
-Catches the em dash, banned corporate/AI diction (`delve`, `leverage`, `utilize`, `robust`, `paradigm`...), the "it's not just X, it's Y" cadence, sycophantic openers, bookending, and leftover assistant boilerplate. Flags the over-corrected 2026 register too (forced staccato fragments, fake typos) so you don't trade one tell for another.
-
-Also ships `references/voice-profile.md`: a method for building a voice profile from your own writing from before you used AI: the phrasing habits you repeat, the tone you use for each destination, and the vocabulary level you actually write at. A draft with every pattern removed is clean, but it still needs to sound like you. Build mode loads the profile when the byline is yours. A matching scanner rule flags literary vocabulary (`whilst`, `endeavour`, `notwithstanding`) that reads as out of place when the author's real register is plainer, which is common for non-native writers.
-
-Inside Claude Code the skill runs its scanner for you. To run one by hand from a clone of this repo, start in `plugins/unslop/`:
+Drafts, rewrites and audits prose for its reader. It starts from who is reading and what they should do, applies a few house rules (replace them with yours), and runs a scanner last. `--compare ORIGINAL REWRITE` lists numbers, links, negations and modal verbs that a rewrite dropped or added. `references/voice-profile.md` explains how to build a private voice profile from your own writing.
 
 ```bash
 python3 skills/a-unslop-text/scripts/unslop_text_scan.py <path>
-python3 skills/a-unslop-text/scripts/unslop_text_scan.py <path> --severity high
-```
-
-## a-unslop-code
-
-Sorts every tell into bugs (swallowed errors, a made-up API, a left-in stub), substance (tutorial-shaped boilerplate, over-engineering, code that ignores the repo), and cosmetic (emoji in source, narrating comments, generic `process_data` names, pasted chat text). Says plainly that the loudest tells are structural and need a compiler or a human, not a regex.
-
-```bash
-python3 skills/a-unslop-code/scripts/unslop_code_scan.py <path>
-python3 skills/a-unslop-code/scripts/unslop_code_scan.py <path> --severity high
 ```
 
 ## a-unslop-ui
 
-Flags both the 2024 default (shadcn/Tailwind stock theme, AI-purple, gradient text, unprompted neon glow, emoji-as-icons, the centered-hero-plus-three-cards skeleton) and the 2026 "tasteful default" (cream background, serif display face, sage-green accent) that anti-slop advice itself created. Prescribes no palette or font; asks that whatever you use be a choice you can justify.
+Three house rules (no coloured bar down one side of a card or row, no thick coloured edge on a rounded card, no small label above a big title), a source scan for AI-made patterns, and a way to review a page at phone and desktop width. The rules are one designer's taste, so replace them with your own.
 
 ```bash
 python3 skills/a-unslop-ui/scripts/devibe_scan.py <path>
-python3 skills/a-unslop-ui/scripts/devibe_scan.py <path> --severity high
 ```
+
+## a-unslop-code
+
+Flags removed assertions, newly skipped tests and checks that are always true. It is a narrow check, and a finding is a question: a moved assertion is flagged too.
+
+```bash
+git diff | python3 skills/a-unslop-code/scripts/unslop_code_scan.py --diff
+python3 skills/a-unslop-code/scripts/unslop_code_scan.py --diff-base REF
+```
+
+The commands above run from a clone of this repo, starting in `plugins/unslop/`.
 
 ## Use
 
-Claude can start each skill during related work (writing prose, generating or reviewing code, building or styling UI), or you can run it by name. Run the matching scanner as a final check; read the linked `references/tells.md` (and `references/choosing-a-look.md` / `references/writing-with-intent.md` / `references/voice-profile.md` / `references/fitting-the-codebase.md`) for the tells a scanner cannot see.
+Claude can start each skill during related work, or you can run it by name.
 
 ## Examples
 
 - `Review docs/launch-post.md with a-unslop-text and rewrite anything that reads machine-written.`
-- `Run a-unslop-code over src/ and fix the bug-class findings before anything cosmetic.`
-- `Check templates/landing.html with a-unslop-ui for stock AI-default design and propose a deliberate alternative.`
+- `Check templates/landing.html with a-unslop-ui.`
+- `Run a-unslop-code against main and tell me which tests now prove less.`
 
 ## Privacy
 
@@ -80,4 +70,4 @@ Questions, bugs or a security concern: open an issue at https://github.com/imisi
 
 ## Credits
 
-All three tell catalogs and scanner designs are adapted (MIT) from the vibecoded-design-tells research by JCarterJohnson (https://github.com/JCarterJohnson/vibecoded-design-tells), a large-scale analysis of what people actually name as AI-writing, AI-code, and AI-website giveaways. Each `SKILL.md` and scanner header credits it directly.
+The scripts and word lists are adapted (MIT) from the vibecoded-design-tells research by JCarterJohnson (https://github.com/JCarterJohnson/vibecoded-design-tells). Several text patterns come from blader/humanizer (MIT).

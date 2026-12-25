@@ -1,6 +1,6 @@
 # Review Dimensions Taxonomy
 
-Use this during the gap-analysis phase to identify what the existing skill or rule set is missing. For each dimension, check whether it is already covered AND whether the project actually needs it.
+Subjects a review or a rule set may need. A place to look around, not a list to fill: use an entry only when this project can get it wrong.
 
 Not every project needs every dimension. A CLI tool doesn't need "WebSocket security." A static site doesn't need "N+1 query detection." Skip what's irrelevant, flag what's missing and needed.
 

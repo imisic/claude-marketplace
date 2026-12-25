@@ -26,7 +26,7 @@ Category slugs are the real ones from the capture schema, so a benchmark result 
 
 **The snippets carry no seed markers.** No `// benchmark seed php-04` comment, no distinctive names beyond a `bench` prefix that reads as ordinary code. A marker would make the benchmark trivially winnable and the number meaningless.
 
-**One commit per defect.** `git log --oneline` then shows exactly what is planted, `git bisect` can isolate which seed a reviewer reacted to, and `--restore` has a recorded base to reset to. They stack, so HEAD carries all of them for a single review run.
+**One commit per defect, with a neutral message.** A reviewer reads the log, so a message naming the defect would answer the question. The state file records which commit holds which seed, `git bisect` can isolate which seed a reviewer reacted to, and `--restore` has a recorded base to reset to. They stack, so HEAD carries all of them for a single review run.
 
 **State lives in `.git/seed-defects-state.json`.** Never tracked, never shows as dirty, and a throwaway worktree takes it with it when removed, so the state cannot outlive the tree it describes.
 
@@ -42,7 +42,7 @@ Planting defects into real code is the one unacceptable failure of this tool, so
 | Dirty tree | `git status --porcelain` is non-empty, because restore could not then tell your work from the planted defects |
 | Already planted | a state file exists; run `--restore` first |
 | Target outside the repo | the real path of a `--target`, after `..` and symlinks are resolved, is not under the repo. Containment is proved twice, once at argument parsing and again immediately before the write |
-| Foreign commits (restore only) | a commit without the `seed-defect:` prefix sits on top of the planted ones; restore would discard it |
+| Not exactly the planted branch (restore only) | another branch is checked out, or the commits since the base are not exactly the recorded ones; restore would discard work |
 
 All refusals exit 2 and write nothing. `benchmarks/test-guards.sh` is the regression test: it builds a throwaway repo under `mktemp -d`, asserts each plant guard exits 2, says `REFUSED` and adds no commit, asserts the file outside the repo is byte-identical after the traversal case, then runs a full plant, verify, score and restore cycle. It prints `FAILED` and exits 1 on any broken assertion, so a guard that stops refusing breaks the script instead of reading as a pass. Run it after editing the harness.
 
@@ -66,19 +66,19 @@ git worktree add -b benchmark/round-1 /tmp/bench-round-1
 **2. Plant.** Pick targets that are plain code files, not templates: a PHP class or helper file, a Python module. Never an HTML-bearing view, because an appended top-level function lands in the rendered output. Give one target per extension the corpus needs; `php-07` is a `.js` seed and is skipped with a named reason if you give no `.js` target.
 
 ```bash
-python3 scripts/seed-defects.py --plant \
+python3 "${CLAUDE_SKILL_DIR}/scripts/seed-defects.py" --plant \
   --repo . --stack php \
   --target app/Helpers/InvoiceFormatter.php app/Repositories/UserRepository.php public/js/admin/calendar.js
 ```
 
 Several targets spread the seeds one per file in turn, which is closer to a real diff than dropping all eleven into one file.
 
-**3. Run the project's own review skill** over the planted commits, diff-scoped against the base. Capture its findings to a file. Any shape works as long as each finding carries a file, a line and a category: `.jsonl` one object per line, or `.json` holding a list or an object with a `findings`, `issues` or `results` key. The field names `file` / `path` / `file_path` / `filename`, `line` / `line_number` / `lineno` / `start_line`, and `category` / `slug` / `rule` / `check` / `check_id` are all read. A skill that already emits `capture-finding.sh` rows can hand over its `review-issues.jsonl` directly. Paths are compared repo-relative; an absolute path or a bare filename falls back to a basename match, so a review that reports `/abs/path/to/repo/app/Helpers.php` still scores.
+**3. Run the project's own review skill** over the planted commits, diff-scoped against the base. Capture its findings to a file. Any shape works as long as each finding carries a file, a line and a category: `.jsonl` one object per line, or `.json` holding a list or an object with a `findings`, `issues` or `results` key. The field names `file` / `path` / `file_path` / `filename`, `line` / `line_number` / `lineno` / `start_line`, and `category` / `slug` / `rule` / `check` / `check_id` are all read. A skill that already emits `capture-finding.sh` rows can hand over its `review-issues.jsonl` directly, with `--run-id` naming the run (fixes, dismissals and earlier runs never score). Paths are compared repo-relative; an absolute path or a bare filename falls back to a basename match, so a review that reports `/abs/path/to/repo/app/Helpers.php` still scores.
 
 **4. Score.**
 
 ```bash
-python3 scripts/seed-defects.py --score /tmp/findings.jsonl --repo . --out /tmp/round-1.json
+python3 "${CLAUDE_SKILL_DIR}/scripts/seed-defects.py" --score /tmp/findings.jsonl --repo . --out /tmp/round-1.json
 ```
 
 Optionally `--verify` first, which confirms every seed is still byte-identical in the tree. Worth doing when a review run was long, or when anything might have touched the branch.
@@ -86,7 +86,7 @@ Optionally `--verify` first, which confirms every seed is still byte-identical i
 **5. Restore.**
 
 ```bash
-python3 scripts/seed-defects.py --restore --repo .
+python3 "${CLAUDE_SKILL_DIR}/scripts/seed-defects.py" --restore --repo .
 git switch -   # then delete the branch, or remove the worktree
 ```
 
@@ -105,7 +105,7 @@ by dimension  architecture 1/6  performance 0/1  quality 4/7  security 4/8
 The shipped corpus is small and carries no provenance on purpose: a corpus travels between machines and people, and a list naming real defects in real files is not something to hand around. It is also the wrong corpus for anyone else. A benchmark only means something when it seeds the defects THIS codebase keeps producing, which is exactly what its own review log already records.
 
 ```bash
-python3 scripts/seed-defects.py --repo . --build-corpus
+python3 "${CLAUDE_SKILL_DIR}/scripts/seed-defects.py" --repo . --build-corpus
 ```
 
 That reads `.claude/reviews/review-issues.jsonl`, groups confirmed findings by category, keeps the patterns that recurred across two or more distinct files (raise the bar with `--min-recurrence`), and writes a draft carrying the recurrence counts and nothing else: no project, no path, no line, no date.
@@ -118,7 +118,7 @@ Seeds sit two blank lines apart, so a raw `+/-3` window would reach into the nei
 
 **Precision is weaker evidence, and the tool says so.** Unmatched findings are not automatically false positives. A scratch branch cut from real code still carries real pre-existing defects, and a reviewer flagging one of those is right. Precision only means something when the review ran diff-scoped over the planted commits, and even then treat a low number as a prompt to read the four unmatched findings rather than as a score.
 
-**Per-dimension recall is where the actionable signal is.** A skill at 0.41 overall but 0/6 on architecture has an agent scope gap, not a general weakness. That maps straight onto a Phase 3a `MISSING CHECK`.
+**Per-dimension recall is where the actionable signal is.** A skill at 0.41 overall but 0/6 on architecture has an agent scope gap, not a general weakness. Its brief or its files need work, not the whole skill.
 
 **What a good score looks like.** There is no absolute bar, because the corpus is not calibrated against anything. The only number worth acting on is the delta between two rounds on the same corpus, same targets, same review flags. Below about 0.5 on a corpus drawn from this fleet's own recurring findings, the skill is missing categories it has already been told about, which is the strongest possible evidence of a gap. Above that, compare against the previous round and ignore the absolute value.
 

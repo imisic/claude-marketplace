@@ -36,7 +36,6 @@ def _default_corpus() -> Path:
 
 DEFAULT_CORPUS = _default_corpus()
 STATE_NAME = "seed-defects-state.json"
-COMMIT_PREFIX = "seed-defect:"
 DEFAULT_SCRATCH_PREFIX = "benchmark/"
 
 # A branch nobody should ever wake up to find mutated, prefix match or not.
@@ -180,6 +179,17 @@ def inside_repo(repo: Path, p: Path) -> Path:
         raise Refused(f"REFUSED: target {p} resolves to {real}, outside {repo}")
 
 
+def snippet_problem(d: dict) -> str | None:
+    """Why this entry cannot be planted, or None. --build-corpus leaves the snippet empty for a human to fill, so a draft entry is normal input here."""
+    seed = d.get("seed") or {}
+    snippet, line = seed.get("snippet"), seed.get("defect_line")
+    if not isinstance(snippet, list) or not any(str(s).strip() for s in snippet):
+        return "snippet is empty"
+    if not isinstance(line, int) or not 1 <= line <= len(snippet):
+        return f"defect_line {line!r} is not a line of the {len(snippet)}-line snippet"
+    return None
+
+
 def resolve_targets(repo: Path, targets: list[str]) -> dict:
     by_ext: dict[str, list[Path]] = {}
     for t in targets:
@@ -209,11 +219,19 @@ def cmd_plant(args) -> int:
     planted, skipped = [], []
     cursor = {ext: 0 for ext in by_ext}
 
+    # Every entry is judged before the first write, so an unusable one can never leave a commit behind without a state file to restore from.
+    usable = []
     for d in defects:
+        problem = snippet_problem(d) or (None if d["target_ext"] in by_ext else f"no --target with extension {d['target_ext']}")
+        if problem:
+            skipped.append({"id": d["id"], "reason": problem})
+        else:
+            usable.append(d)
+    if not usable:
+        raise Refused("REFUSED: nothing to plant.\n" + "\n".join(f"  {s['id']}: {s['reason']}" for s in skipped))
+
+    for d in usable:
         ext = d["target_ext"]
-        if ext not in by_ext:
-            skipped.append({"id": d["id"], "reason": f"no --target with extension {ext}"})
-            continue
         pool = by_ext[ext]
         target = pool[cursor[ext] % len(pool)]
         cursor[ext] += 1
@@ -235,7 +253,8 @@ def cmd_plant(args) -> int:
         target.write_text(text + block, encoding="utf-8")
 
         git(repo, "add", rel)
-        git(repo, "commit", "-q", "-m", f"{COMMIT_PREFIX} {d['id']} {d['category']}")
+        # Neutral on purpose: a reviewer reads the log, and a message naming the defect answers the question the benchmark asks.
+        git(repo, "commit", "-q", "-m", f"Extend {Path(rel).name}")
         entry = {
             "id": d["id"], "category": d["category"], "severity": d["severity"],
             "dimension": d["dimension"], "stack": d["stack"], "file": rel,
@@ -245,9 +264,6 @@ def cmd_plant(args) -> int:
         }
         planted.append(entry)
         print(f"planted {d['id']:7} {d['category']:42} -> {rel}:{entry['defect_line']}")
-
-    if not planted:
-        raise Refused("nothing planted; every selected defect was skipped")
 
     sp.write_text(json.dumps({
         "schema": 1, "repo": str(repo), "branch": st["branch"], "base": base,
@@ -291,7 +307,14 @@ LINE_KEYS = ("line", "line_number", "lineno", "start_line")
 CAT_KEYS = ("category", "slug", "rule", "check", "check_id")
 
 
-def read_findings(path: Path) -> list[dict]:
+def is_confirmed(row: dict) -> bool:
+    """A capture log also holds fixes and dismissals. Neither means the review found the defect."""
+    if str(row.get("type") or "finding").lower() != "finding" or row.get("whitelisted") is True:
+        return False
+    return "dismissed" != str(row.get("disposition") or "").lower() and "refuted" != str(row.get("verdict") or "").lower()
+
+
+def read_findings(path: Path, run_id: str | None = None) -> list[dict]:
     # Mistyping the results path is the likeliest operator error in step 4 of the runbook,
     # so it gets the same clean refusal as every other bad input, not a traceback.
     try:
@@ -322,9 +345,18 @@ def read_findings(path: Path) -> list[dict]:
     except json.JSONDecodeError as exc:
         raise Refused(f"findings file is not valid JSON: {path}: {exc}")
 
+    items = [it for it in items if isinstance(it, dict)]
+    runs = sorted({str(it["run_id"]) for it in items if it.get("run_id")})
+    if run_id:
+        if run_id not in runs:
+            raise Refused(f"REFUSED: no rows with run_id {run_id!r} in {path}. It holds: {', '.join(runs) or 'none'}")
+        items = [it for it in items if str(it.get("run_id")) == run_id]
+    elif len(runs) > 1:
+        raise Refused(f"REFUSED: {path} holds {len(runs)} runs, so an earlier review would score too. Pick one with --run-id: {', '.join(runs[-10:])}")
+
     out = []
     for it in items:
-        if not isinstance(it, dict):
+        if not is_confirmed(it):
             continue
         f = next((it[k] for k in FILE_KEYS if it.get(k)), None)
         line = next((it[k] for k in LINE_KEYS if it.get(k) is not None), 0)
@@ -383,7 +415,7 @@ def match_windows(planted: list[dict], tol: int) -> dict[int, tuple[int, int]]:
 def cmd_score(args) -> int:
     repo = Path(args.repo).resolve()
     _, state, _ = load_state(repo)
-    findings = read_findings(Path(args.score))
+    findings = read_findings(Path(args.score), args.run_id)
     tol = args.tolerance
     need_cat = args.match == "file-line-category"
     windows = match_windows(state["planted"], tol)
@@ -421,6 +453,9 @@ def cmd_score(args) -> int:
     for e, h in rows:
         loc = f"{e['file']}:{e['defect_line']}"
         note = f"   <- finding line {findings[h]['line']}" if h is not None else ""
+        if h is not None and not need_cat:
+            said = findings[h]["raw"].get("message") or findings[h]["raw"].get("summary") or "(no message)"
+            note += f"  {findings[h]['category']}: {str(said)[:100]}"
         print(f"{'HIT' if h is not None else 'MISS':7} {e['id']:7} {e['severity']:6} {e['dimension']:13} {e['category']:42} {loc}{note}")
 
     def rollup(key):
@@ -434,6 +469,8 @@ def cmd_score(args) -> int:
     print(f"recall     {found}/{planted_n} = {recall:.2f}   planted defects the review found")
     print(f"precision  {len(used)}/{reported_n} = {precision:.2f}   reported findings that matched a planted defect")
     print(f"unmatched  {reported_n - len(used)} findings matched no planted defect")
+    if not need_cat:
+        print("Category ignored: a hit only says a finding sits on the right lines. Read what each one says before counting it.")
     print(f"by severity   {rollup('severity')}")
     print(f"by dimension  {rollup('dimension')}")
     print()
@@ -460,19 +497,26 @@ def cmd_restore(args) -> int:
     st, state, sp = load_state(repo)
     guard_clean(st)
 
-    log = git(repo, "log", "--format=%H %s", f"{state['base']}..HEAD")
-    extra = [l for l in log.split("\n") if l and not l.split(" ", 1)[1].startswith(COMMIT_PREFIX)]
-    if extra:
+    # A hard reset is only safe on exactly what this tool committed, so branch and commits are compared by identity, never by message.
+    if st["branch"] != state["branch"]:
+        raise Refused(f"REFUSED: the defects were planted on {state['branch']!r}, but {st['branch']!r} is checked out. Switch back first.")
+    if st["head"] == state["base"]:
+        sp.unlink()
+        print(f"{repo} is already at {state['base'][:8]}, removed {sp}")
+        return 0
+    ours = [e["commit"] for e in state["planted"]]
+    found = git(repo, "rev-list", "--reverse", f"{state['base']}..HEAD").split()
+    if found != ours or git(repo, "merge-base", state["base"], "HEAD") != state["base"]:
+        extra = [git(repo, "log", "-1", "--format=%h %s", c) for c in found if c not in ours]
         raise Refused(
-            "REFUSED: commits that are not ours sit on top of the planted ones:\n  "
-            + "\n  ".join(extra) + "\nMove them off this branch first; restore would discard them."
+            "REFUSED: this branch no longer holds exactly the planted commits, so restore could discard work:\n  "
+            + "\n  ".join(extra or ["planted commits are missing or reordered"]) + "\nMove anything of yours off this branch first."
         )
 
     git(repo, "reset", "--hard", state["base"])
     sp.unlink()
     print(f"restored {repo} to {state['base'][:8]}, removed {sp}")
     return 0
-
 
 
 def cmd_build_corpus(args) -> int:
@@ -586,6 +630,7 @@ def main(argv: list[str]) -> int:
     p.add_argument("--scratch-prefix", default=DEFAULT_SCRATCH_PREFIX, help="branch prefix the plant guard accepts")
     p.add_argument("--tolerance", type=int, default=3, help="line proximity for a match (default 3)")
     p.add_argument("--match", choices=["file-line-category", "file-line"], default="file-line-category")
+    p.add_argument("--run-id", help="--score: count only this review run's rows; required when the file holds several")
     p.add_argument("--out", help="write the score as JSON, or the corpus for --build-corpus")
     p.add_argument("--min-recurrence", type=int, default=2,
                    help="--build-corpus: least distinct files a pattern must span to be worth seeding (default 2)")

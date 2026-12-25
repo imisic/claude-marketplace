@@ -52,6 +52,7 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
 
 API_BASE = "https://www.googleapis.com/webmasters/v3/sites/"
 TOKEN_URI = "https://oauth2.googleapis.com/token"
@@ -64,6 +65,8 @@ ROW_LIMIT = 25000
 DAILY_ROW_CAP = 50000
 # Discover and Google News have no query dimension (and no position).
 NO_QUERY_TYPES = {"discover", "googleNews"}
+AI_TYPES = {"web", "webMultimodal", "discover"}
+AI_START = "2026-05-18"
 # Runaway guard, not a real limit: 40 pages is a million rows.
 MAX_PAGES = 40
 
@@ -154,8 +157,7 @@ def sign_rs256(payload: bytes, private_key_pem: str) -> bytes:
 
 
 def access_token(key: dict, scope: str = SCOPE) -> str:
-    """Mint a bearer token. `scope` is a parameter so sibling fetchers
-    (fetch_ga4.py) reuse this signing path instead of copying key handling."""
+    """Mint a bearer token."""
     now = int(dt.datetime.now(dt.timezone.utc).timestamp())
     header = b64url(json.dumps({"alg": "RS256", "typ": "JWT"}).encode())
     claims = b64url(
@@ -201,19 +203,21 @@ def access_token(key: dict, scope: str = SCOPE) -> str:
 
 
 def query_api(prop: str, token: str, dimensions: list[str], start: str, end: str,
-              search_type: str) -> list[dict]:
+              search_type: str, scope: str = "") -> list[dict]:
     """One dataset, paginated to exhaustion."""
     url = API_BASE + urllib.parse.quote(prop, safe="") + "/searchAnalytics/query"
     rows: list[dict] = []
-    for page in range(MAX_PAGES):
+    for _ in range(MAX_PAGES):
         payload = {
             "startDate": start,
             "endDate": end,
             "dimensions": dimensions,
             "rowLimit": ROW_LIMIT,
-            "startRow": page * ROW_LIMIT,
+            "startRow": len(rows),
             "type": search_type,
         }
+        if scope:
+            payload["scope"] = scope
         req = urllib.request.Request(
             url,
             data=json.dumps(payload).encode(),
@@ -227,24 +231,21 @@ def query_api(prop: str, token: str, dimensions: list[str], start: str, end: str
                 batch = json.load(resp).get("rows", [])
         except urllib.error.HTTPError as e:
             detail = e.read().decode("utf-8", "replace")[:600]
-            raise SystemExit(
+            raise RuntimeError(
                 f"Search Console returned HTTP {e.code} for {'+'.join(dimensions)} "
                 f"{start}..{end}:\n{detail}"
             )
         rows.extend(batch)
         if len(batch) < ROW_LIMIT:
             break
+    else:
+        eprint(f"Warning: {search_type} {scope} {'+'.join(dimensions)} {start}..{end} "
+               f"stopped at the {MAX_PAGES} page limit ({len(rows)} rows). Results may be incomplete.")
     return rows
 
 
 def write_csv(path: str, dimensions: list[str], first_header: str, rows: list[dict]) -> int:
-    """Write one dataset in Google's own export shape.
-
-    CTR is written as a PERCENTAGE NUMBER, not the 0-1 fraction the API
-    returns, because a real export writes '1.92%' and parse_gsc.py divides the
-    CTR column by 100. Getting this wrong understates every CTR by 100x and the
-    CTR-underperformer analysis then flags the entire site.
-    """
+    """Write one dataset in Google's own export shape."""
     headers = [first_header]
     if len(dimensions) > 1:
         headers.append("Query" if dimensions[1] == "query" else dimensions[1].title())
@@ -261,7 +262,7 @@ def write_csv(path: str, dimensions: list[str], first_header: str, rows: list[di
                     int(r.get("clicks", 0)),
                     int(r.get("impressions", 0)),
                     f"{r.get('ctr', 0.0) * 100:.2f}%",
-                    f"{r.get('position', 0.0):.2f}",
+                    f"{r['position']:.2f}" if r.get("position") else "",
                 ]
             )
     return len(rows)
@@ -285,20 +286,33 @@ def fetch_window(prop: str, token: str, start: str, end: str, outdir: str,
                  search_type: str) -> dict[str, int]:
     os.makedirs(outdir, exist_ok=True)
     counts: dict[str, int] = {}
-    for filename, dimensions, first_header in DATASETS:
-        if search_type in NO_QUERY_TYPES and "query" in dimensions:
-            stale = os.path.join(outdir, filename)
-            if os.path.exists(stale):
-                os.remove(stale)  # a leftover Web file would be read as this type's queries
-            continue
-        rows = query_api(prop, token, dimensions, start, end, search_type)
-        if len(rows) >= DAILY_ROW_CAP:
-            eprint(f"         {filename}: {len(rows)} rows. Google exposes about 50k rows per day "
-                   "per search type, so a site this size may be missing low-click rows; fetch "
-                   "per day or use the BigQuery export to be sure")
-        counts[filename] = write_csv(
-            os.path.join(outdir, filename), dimensions, first_header, rows
-        )
+    for scope in ("", "generativeAi"):
+        window_start = max(start, AI_START) if scope else start
+        excluded = set()
+        if scope or search_type in NO_QUERY_TYPES:
+            excluded.add("query")
+        if scope and search_type == "discover":
+            excluded.add("device")
+        for name, dimensions, first_header in DATASETS:
+            filename = "ai_" + name if scope else name
+            path = Path(outdir, filename)
+            if (not excluded.isdisjoint(dimensions)
+                    or (scope and (search_type not in AI_TYPES or window_start > end))):
+                path.unlink(missing_ok=True)  # Avoid mixing results from earlier runs.
+                continue
+            try:
+                rows = query_api(prop, token, dimensions, window_start, end, search_type, scope)
+            except (RuntimeError, OSError, ValueError) as error:
+                if not scope:
+                    raise SystemExit(str(error))
+                eprint(f"Warning: {filename} unavailable. {error}")
+                path.unlink(missing_ok=True)
+                continue
+            if len(rows) >= DAILY_ROW_CAP:
+                eprint(f"         {filename}: {len(rows)} rows. Google exposes about 50k rows per day "
+                       "per search type, so a site this size may be missing low-click rows. Fetch "
+                       "per day or use the BigQuery export to be sure")
+            counts[filename] = write_csv(path, dimensions, first_header, rows)
     write_filters(os.path.join(outdir, "Filters.csv"), search_type, start, end)
     return counts
 
@@ -337,7 +351,7 @@ def main() -> int:
     ap.add_argument("--key", required=True, help="Service-account JSON path")
     ap.add_argument("--out", default="", help="Output directory (default: ./gsc-<slug>-<end>)")
     ap.add_argument("--search-type", default="web",
-                    choices=["web", "image", "video", "news", "discover", "googleNews"])
+                    choices=["web", "image", "video", "news", "discover", "googleNews", "webMultimodal"])
     ap.add_argument("--no-compare", action="store_true",
                     help="Skip the preceding window; decay analysis then cannot run")
     args = ap.parse_args()
@@ -366,27 +380,26 @@ def main() -> int:
     if not args.no_compare:
         windows.append(("previous", prev_start, prev_end))
 
+    has_rows = False
     for label, w_start, w_end in windows:
         outdir = os.path.join(outroot, label)
         counts = fetch_window(
             args.property, token, w_start.isoformat(), w_end.isoformat(),
             outdir, args.search_type,
         )
+        has_rows |= any(counts.values())
         summary = ", ".join(f"{n} {f.replace('.csv', '')}" for f, n in counts.items() if n)
         eprint(f"{label:8} {w_start} .. {w_end}  ->  {outdir}")
         eprint(f"         {summary or 'no rows returned'}")
 
-    if all(
-        os.path.getsize(os.path.join(outroot, w[0], "dates.csv")) < 40 for w in windows
-    ):
+    if not has_rows:
         eprint("\nEvery dataset came back empty. Check the property name and that the "
                "service account is a user on it.")
         return 1
 
     print(outroot)
-    eprint(f"\nNext: python3 parse_gsc.py {outroot}/current --brand \"...\"")
-    if not args.no_compare:
-        eprint(f"      and {outroot}/previous for the decay diff.")
+    target = os.path.join(outroot, "current") if args.no_compare else outroot
+    eprint(f'\nNext: python3 parse_gsc.py {target} --brand "..."')
     eprint("Coverage is not in here. Export Indexing -> Pages by hand; no API serves it.")
     return 0
 

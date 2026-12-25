@@ -2,8 +2,6 @@
 
 search-visibility helps website owners and marketers decide what to fix in Google search and get their site ready for AI assistants. `a-seo-gsc` turns your Google Search Console (GSC) data into a ranked action plan: which pages lost traffic, which searches you nearly rank for, and what is blocking indexing. `a-geo-optimizer` checks whether AI assistants such as ChatGPT, Claude and Perplexity can reach, read and cite your pages, and lists the fixes. Neither can guarantee rankings or citations.
 
-Once it is listed, you can also add it from Anthropic's plugin directory: **Customize > Plugins** in claude.ai, or `/plugin` in Claude Code.
-
 ## Install
 
 ```
@@ -30,13 +28,13 @@ Give it a property name and it produces a prioritized action plan instead of a w
 
 `scripts/fetch_gsc.py` pulls the Performance data over the Search Console API, so most of the downloading is gone. It is also more than the export gives you: the UI caps its query and page tables near a thousand rows where the API returns up to 25,000 top rows per request, it fetches a matching previous window so trend analysis always runs, and it returns **page+query pairs**. Google does not guarantee every row through the API, even with pagination. The standard export lists queries and pages separately, so "which of my own pages compete for this query" means one page-filtered export per page; the API answers it for the whole site at once. The parser now answers it, and flags the case worth fixing first, where the page Google shows most often is not the one that ranks best.
 
-Coverage and Links still need a manual export, because neither has an API. The guide says which two reports to grab and why the URL Inspection API is not a substitute for the coverage one.
+The page indexing report still needs a manual export, because it has no API. The guide says which two exports to grab and why the URL Inspection API is not a substitute for the coverage one.
 
 Prefer to keep downloading CSVs? That still works exactly as before. The fetcher writes Google's own export shapes, so the parser cannot tell the two apart.
 
-It adapts to the site type, because a 300-page blog, a 50k-SKU store, a docs site, and a local business fail in different ways. `scripts/parse_gsc.py` pre-processes the data deterministically, so the numbers come from arithmetic rather than from a model's reading of a CSV.
+It asks what the site is for, so traffic from the wrong people isn't counted as a win. `scripts/parse_gsc.py` pre-processes the data deterministically, so the numbers come from arithmetic rather than from a model's reading of a CSV.
 
-`references/export-guide.md` covers the one-time API setup, the exact click-paths for the reports you still export by hand, and which alternative sources work (Bing Webmaster Tools, an Ahrefs or Semrush CSV).
+`references/export-guide.md` covers the one-time API setup, the exact click-paths for the reports you still export by hand, and notes that Bing Webmaster Tools exports work too.
 
 For the same setup with an explanation of what each step does, read the [full Search Console API walkthrough](https://ivanmisic.net/blog/ai-tools/search-console-api-page-query-pairs). The installed guide remains complete and walks through the setup without depending on the article.
 
@@ -48,7 +46,7 @@ The fetcher saves the raw exports locally and sends requests only to `oauth2.goo
 
 Generative engine optimization, the AI-search counterpart to SEO. Being useful is not enough if the assistant cannot fetch the page, cannot tell what it says, or cannot find a quotable claim in it.
 
-Covers crawler access, structured data, and content shaped so an answer can be lifted out of it. An audit starts with a bundled script, `geo_probe.py`, that checks robots.txt per AI crawler, `llms.txt`, JSON-LD and head tags, so the model spends its reading on what a script cannot judge. It recommends changes that improve the page's eligibility for citation, not a guaranteed result. Use it when building a page as well as when auditing one: the cheapest time to fix this is before publishing.
+Covers crawler access, structured data, and whether a page answers a real question. An audit starts with a bundled script, `geo_probe.py`, that checks robots.txt per AI crawler and page, no-index and no-snippet settings, `llms.txt`, JSON-LD and head tags, so the model spends its reading on what a script cannot judge. It recommends changes that improve the page's eligibility for citation, not a guaranteed result. Use it when building a page as well as when auditing one: the cheapest time to fix this is before publishing.
 
 ## Examples
 

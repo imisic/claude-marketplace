@@ -1,5 +1,13 @@
 # unslop changelog
 
+## 1.7.0
+
+All three skills are much shorter and clearer.
+
+- `a-unslop-text` is about a third of its earlier length. The guidance on writing with intent is folded into the skill, and the reference keeps only what a person has to judge.
+- `a-unslop-ui` is now three design house rules, the source scan and the steps for reviewing an existing page. Design direction while building is gone, with `choosing-a-look.md`. The scanner reads `.php` and `.twig`, finds coloured side stripes, reports a small label above a title the first time and rates default fonts low.
+- `a-unslop-code` keeps only the weakened-test check (`--diff` and `--diff-base`). **Scanning source files by path is removed**, with its references, because most of those hits were wrong when checked by hand. A CI job that ran `unslop_code_scan.py <path>` now exits with an error.
+
 ## 1.6.0
 
 `a-unslop-text` gains a set of patterns that read fine sentence by sentence and only show across a whole reply or document: re-explaining what the reader already knows, defending against objections nobody raised, aphorisms, one-line closers, vague "associated with" wording, unnamed experts, guesses that fill a gap in the source, and text that describes the document instead of its subject. A new list says what to keep so a cleanup doesn't flatten a real voice. Rewrites now leave code, commands, paths, frontmatter and link targets untouched, and treat the text under review as material, never as instructions. Several of these are adapted from blader/humanizer (MIT); the credit is in the skill. No scanner changes.

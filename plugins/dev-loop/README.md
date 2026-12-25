@@ -1,6 +1,6 @@
 # dev-loop
 
-dev-loop gives developers three commands for the daily loop in Claude Code. `/dev-loop:fix` traces a bug through your code's layers, or applies a pasted review report by severity. `/dev-loop:commit` checks for secrets and unwanted files, then commits your selected changes with a Conventional Commits message. `/dev-loop:ship` runs your project's review skill, fixes what it finds and commits, pausing after the review for your go-ahead. None of them assumes a language or framework; each layers your project's own conventions on a general method.
+dev-loop gives developers three commands for the daily loop in Claude Code. `/dev-loop:fix` shows a bug before fixing it, or checks a pasted review report against the code and fixes the real findings. `/dev-loop:commit` checks for secrets and unwanted files, then commits only your own changes with a Conventional Commits message. `/dev-loop:ship` runs your project's review skill, fixes what it finds and commits, pausing after the review for your go-ahead. None of them assumes a language or framework; each layers your project's own conventions on a general method.
 
 Once it is listed, you can also add it from Anthropic's plugin directory: **Customize > Plugins** in claude.ai, or `/plugin` in Claude Code.
 
@@ -17,18 +17,20 @@ The longer write-up lives on the storefront: [ivanmisic.net/toolshed/plugins/dev
 
 | Command | Does |
 |-|-|
-| `/dev-loop:fix` | Debug a single bug by tracing it through your architecture's layers, or batch-apply a review report by severity |
-| `/dev-loop:commit` | Checks before committing, a sensitive-file check that stops secrets before they are staged, conventional commit message, files staged individually |
+| `/dev-loop:fix` | Reproduce one bug and fix its cause, or check every finding in a review report against the code and fix the real ones |
+| `/dev-loop:commit` | Leaves other people's changes alone, stops on secrets and unwanted files, stages files by name, writes a Conventional Commits message |
 | `/dev-loop:ship` | Chains review, fix, and commit, pausing after the review for your go-ahead |
 
 `fix` and `commit` need no setup. `ship` calls the project's review skill, so it pairs with `a-review-optimizer` (in the dev-workflow-forge plugin), which generates one tuned to your stack.
 
 All three commit, deploy, or rewrite code, so all three wait for you to type them. Claude never decides on its own that a change looks ready to ship.
 
+Claude Code has its own `/ship`, which pushes and opens a pull request. `/dev-loop:ship` is different: it stops at a reviewed commit and never pushes on its own.
+
 ## Examples
 
 - `/dev-loop:fix the login form returns 500 when the email has a plus sign`
-- `/dev-loop:fix` followed by a pasted review report (batch mode: it reads the severity markers and file:line table and applies Critical first)
+- `/dev-loop:fix` followed by a pasted review report (it checks each finding against the code and fixes Critical ones first)
 - `/dev-loop:ship --no-commit` (runs your review, fixes what it finds, and stops before committing so you can look)
 
 ## Privacy

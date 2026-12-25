@@ -14,12 +14,13 @@ Installing a Claude Code plugin copies the plugin directory onto the installer's
 **What you get**
 
 - `/sanitize-public:sanitize-public`: scan a target and walk the manual-review checklist before you publish it.
-- `publish_gate.sh`: one command that scans the tree you are about to push, every commit reachable from it, the email on each commit, and a second-opinion secret scan with gitleaks.
+- `leak_scan.py`: a scanner for files, folders, archives, Office files and Git history.
+- `publish_gate.sh`: one command for the commit you are about to push: its files, every commit behind it, the email on each commit, and a second-opinion secret scan with Betterleaks (needs Docker).
 
-The file scan checks the exact files that will ship for text patterns (key material, credentials, internal hostnames, LAN IPs, personal home paths, secrets-management references), then walks a short manual checklist for the leaks text patterns can't catch: unreleased plans, a client named in prose, infra topology described in words, git history baked into a bundle that still has its `.git` folder.
+In our own test, built from the kind of leak this is for, the scanner found 42 of 45 planted leaks with no false alarms on 16 harmless lines. On the same set Gitleaks found 15 and Betterleaks 21. It is our test, not an independent benchmark.
 
-The history scan is separate: a name deleted last month still sits in every clone if an old commit carries it. The gate scans the commit you are about to push and everything reachable from it, then refuses to pass a commit made under an email you did not mean to publish.
+It looks for keys, tokens and passwords, internal hostnames, private IP addresses, home-folder paths, bank account numbers, files that shouldn't ship such as `.env`, and photos that store a location. Secrets are never printed whole. With `--ocr` it also reads text in screenshots, though it misses a lot there.
 
-You keep a local list of your private names (employer, clients, internal projects); it stays on your machine. Names from that list are matched in any spelling. A project called `FooBar` in your notes turns up as `foo_bar` in a Python import or inside a class name, and the scanner splits identifiers into words before it checks them.
+The history scan matters because a name deleted last month still sits in every clone if an old commit carries it. The gate checks what Git would really push, including files marked `export-ignore`.
 
-Out of the box it ships generic patterns only. Your own private identifiers, an internal product name, a client codename, a work email domain, a named infra host, live in a local override file on your machine and are never part of what the plugin ships to anyone who installs it.
+You keep a local list of your private names (employer, clients, internal projects); it stays on your machine, and the scan refuses to pass without it. Then a short checklist covers what no pattern sees: unreleased plans, a client described but not named, your network explained in words.

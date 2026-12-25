@@ -1,66 +1,36 @@
 ---
 name: ship
-description: Review changed files with your project's review skill, fix findings, and commit; deploy with --deploy.
+description: Review changed files with your project's review skill, fix what you approve, and commit; deploy with --deploy.
 disable-model-invocation: true
 ---
 
-# Ship Pipeline
+# Ship
 
-Review, fix, and commit in one flow, pausing after the review so nothing gets fixed or committed until you have seen what was found.
+$ARGUMENTS
 
-This skill assumes the project already has a review skill (the kind `a-review-optimizer`, in the dev-workflow-forge plugin, generates: a project-tuned `*-review` skill in `.claude/skills/`). If none exists, say so and suggest running `a-review-optimizer` first.
+Review, fix, commit. The project's own instructions name its review command, tests and deploy step, and where they differ, the project wins. This is not Claude Code's built-in `/ship`, which pushes and opens a pull request: this one stops at a reviewed commit.
 
-## Flags
+It needs a review skill in the project (`a-review-optimizer`, in the dev-workflow-forge plugin, generates one). If there is none, say so and stop.
 
-| Flag | Effect |
+The fix and commit rules live in two files next to this one. You can't invoke those two skills yourself, so read the files when you reach their step and follow them:
+
+- `${CLAUDE_SKILL_DIR}/../fix/SKILL.md`
+- `${CLAUDE_SKILL_DIR}/../commit/SKILL.md`
+
+If a file can't be read, stop and say so. Don't fix or commit from memory.
+
+1. **Review** what changed, with the project's review skill. Pass it the flags not listed below. If you aren't allowed to invoke it either, read its `SKILL.md` and follow that.
+2. **Is the review complete?** A failed reviewer, an unread file or a broken check means incomplete, even with no findings. Finish the missing part, or say what is missing and ask. Only a complete review without findings is clean. Then skip step 3.
+3. **Show the findings and ask which to fix.** Safe automatic fixes don't need the question. Accepted findings are fixed the way the fix file says.
+4. **Check.** Run the project's tests, also after a clean review. If something was fixed, review only the files the fixes touched. New findings go back to step 3, at most twice. What the user already decided stays decided.
+5. **Commit** the way the commit file says. An open Critical stops here. Open High and Medium findings are named in the message.
+6. **Deploy** only with `--deploy` and only after the commit. If the project has no deploy step, say so; don't invent one.
+
+| Flag | Meaning |
 |-|-|
-| `--no-fix` | Skip the fix phase, go review -> commit |
-| `--no-commit` | Stop after the fix phase |
-| `--deploy` | Run the project's deploy step after commit, if one exists |
-| Other flags | Pass through to the project's review skill (e.g. `--full`, `--debt`, `--security-only`) |
+| `--review-only` | Stop after step 2 |
+| `--no-fix` | Fix nothing. The tests still run, and step 5 still stops for an open Critical |
+| `--no-commit` | Stop after step 4, so no deploy either |
+| `--deploy` | Run the project's deploy step after the commit |
 
-Default review scope is changed files only.
-
-## Phase 1: Review
-
-Invoke the project's review skill with all pass-through flags (default: changed files only).
-
-Wait for it to finish. Capture the full report.
-
-## Gate 1: Review Results
-
-Show a compact summary of findings by severity (Critical/High/Medium/Low counts).
-
-- **Zero findings:** print "Clean review. Skipping fix phase." and jump to Phase 3.
-- **Findings exist:** ask the user: "Fix these? (yes / skip to commit / abort)"
-  - **yes** -> Phase 2
-  - **skip to commit** -> Phase 3
-  - **abort** -> stop, print "Aborted."
-
-If `--no-fix` was passed, skip this gate and go straight to Phase 3.
-
-## Phase 2: Fix
-
-Feed the full review report to `/fix` (batch mode; it parses the severity markers and file:line table on its own).
-
-Wait for fixes to complete before moving on.
-
-## Phase 3: Commit
-
-Skip if `--no-commit` was passed. Print "Stopped after fix phase." and end.
-
-Otherwise invoke `/commit`.
-
-## Phase 4: Suggest Deploy
-
-After a successful commit:
-
-- If `--deploy` was passed and the project has a deploy step (a build script, a deploy command, a CI trigger): run it.
-- If `--deploy` was passed and no deploy step exists: say so plainly; don't invent one.
-- Otherwise: print a reminder that the project's own deploy step (if any) is the next manual action.
-
-## Questions along the way
-
-Do not run a round of questions of your own at the end. The review and fix stages each asked theirs, and asking again makes the user answer twice. Ask only when the commit step itself surfaces something neither earlier stage could have seen, and ask before committing, not after. Otherwise carry the earlier stages' answers into the final report, with one line each on what review and fix settled, so the chain's report still records the decisions.
-
-Deploy mechanics are project-specific (a build script, cPanel upload, a container push, a CI pipeline) and out of scope for this skill; it only triggers whatever the project already defines.
+A step that fails stops the chain. No second round of questions at the end: the review and the fix each asked theirs. Report what was found, fixed and left open, the checks with their results, and the commit.

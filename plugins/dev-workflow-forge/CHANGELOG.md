@@ -1,5 +1,21 @@
 # dev-workflow-forge changelog
 
+## 2.0.0
+
+All four skills are rewritten and far shorter: the review core went from about 6,300 words to 1,800, the review optimizer from 5,800 to 1,300, the rules optimizer from 8,400 to 1,600 and the self-learner from 3,500 to 1,200. Don't expect it to find more bugs. In our own test on 12 past changes, one run each, the rewritten review core found 6 of 11 known bugs and the version before the rewrite found 7.
+
+After updating, run `a-review-optimizer` once on projects that have a generated review skill, so the skill matches the new core.
+
+The review agents now run as a workflow that ships with the plugin (`dev-workflow-forge:project-review`), and every agent is started on a named model. Confirmed Critical and High findings are also tried out by running them in a throwaway copy of your repository, where that is safe.
+
+A long run now keeps its instructions when the conversation is compacted. The skills write a short run note under `~/.local/state`, and a new hook prints it back after a compaction. Notes older than 21 days are deleted.
+
+The learning step counts patterns correctly: fix rows no longer count as findings, one defect reported twice is one case, and it says whether an earlier rule or check failed to stop a pattern. It shows its proposals as one numbered list.
+
+New: `prior-findings.py` hands finders the earlier findings on the changed files, `identifiers.sh` checks that trimming a rule file lost no command, path or host, and `verify-rule-globs.js` gained `--files-from`, `--bridge` and `--split`.
+
+Removed: the output template, the skill scaffold, the proposal template, the recurrence notes and the scope history note. Their content that was still needed is in the shorter files.
+
 ## 1.9.0
 
 Security review works from an invariant instead of a smell. For each candidate the finder names who sends what, which check should stop it, and what ends up wrong; a candidate that can't name the wrong result counts as hardening, not a finding. This catches the check that exists but checks the wrong resource.

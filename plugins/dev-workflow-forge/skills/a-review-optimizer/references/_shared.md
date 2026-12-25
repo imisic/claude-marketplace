@@ -5,7 +5,7 @@ The following files in this directory are **duplicated** into `a-rules-optimizer
 - `review-dimensions.md`: taxonomy of review categories
 - `pattern-detection.md`: detection script library by language
 
-Both `a-review-optimizer` and `a-rules-optimizer` read these. Each skill keeps its own copy so it stays self-contained and can be installed on its own.
+Both `a-review-optimizer` and `a-rules-optimizer` read these. Each skill keeps its own copy so it's self-contained.
 
 ## When editing one, update the other
 
@@ -22,4 +22,4 @@ Both should print nothing. If they diverge, pick the authoritative version and s
 
 ## Deliberately not shared: the project-profiling step
 
-The project-profiling step is duplicated on purpose (`a-review-optimizer/SKILL.md` Phase 2, inline bash; `a-rules-optimizer/SKILL.md` Phase 1, an Explore brief). The two execution paths differ, and a shared file would have to ship into both skills anyway, so each keeps its own. Audited 2026-10-11 (decision D2); do not re-raise.
+The project-profiling step is duplicated on purpose (`a-review-optimizer/SKILL.md` step 3 and its last section; `a-rules-optimizer/SKILL.md` steps 2 and 4). They look for different things, and a shared file would have to ship into both skills, so each skill keeps its own. Audited 2026-10-11 (decision D2); do not re-raise.

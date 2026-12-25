@@ -7,29 +7,6 @@
   "description": "Ivan Misic's Claude Code tools for code review, bug fixes, commits, pre-publish leak checks, search visibility and AI-writing checks.",
   "plugins": [
     {
-      "name": "role-lenses",
-      "source": "./plugins/role-lenses",
-      "description": "Get a pointed second opinion instead of agreement. Eight reviewer roles (product, design, architecture, engineering, operations, security, testing, and a red-team critic) each check one thing hard.",
-      "category": "workflow",
-      "author": {
-        "name": "Ivan Misic",
-        "url": "https://ivanmisic.net"
-      },
-      "homepage": "https://ivanmisic.net/toolshed/plugins/role-lenses",
-      "license": "MIT",
-      "keywords": [
-        "second-opinion",
-        "code-review",
-        "architecture",
-        "product-management",
-        "ux-design",
-        "security",
-        "testing",
-        "planning",
-        "decision-making"
-      ]
-    },
-    {
       "name": "dev-workflow-forge",
       "source": "./plugins/dev-workflow-forge",
       "description": "Generate a code review skill and coding rules fitted to your own repository, then improve them from what your reviews keep finding. You start each generator yourself, and the learning loop asks before it applies any change.",
@@ -74,7 +51,7 @@
     {
       "name": "unslop",
       "source": "./plugins/unslop",
-      "description": "Review and revise writing, code and websites that read as generic AI output. Three scanners for prose, source code and web design, guidance for what a scanner can't see, and a method for building a voice profile from your own writing.",
+      "description": "Short skills for writing and web design that read as generic AI output, plus a check for changes that weaken tests. A prose scanner, three design house rules with a source scan, and a diff check.",
       "category": "quality",
       "author": {
         "name": "Ivan Misic",
@@ -97,7 +74,7 @@
     {
       "name": "sanitize-public",
       "source": "./plugins/sanitize-public",
-      "description": "Check a repository, plugin or download for credentials and private details before it goes public. Scans the files and the full Git history, matches your own private names in any spelling, and walks a checklist for leaks a scanner can't see.",
+      "description": "Check a repository, plugin or download for credentials and private details before it goes public. Scans the files, archives and the full Git history, matches your own private names, and walks a checklist for leaks a scanner can't see.",
       "category": "security",
       "author": {
         "name": "Ivan Misic",
